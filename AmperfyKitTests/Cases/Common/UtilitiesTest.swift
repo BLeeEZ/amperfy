@@ -184,8 +184,10 @@ class BalancedShuffleTest: XCTestCase {
   func testSpreadsAlbumsOfSingleArtist() {
     let tracks = library([("a", 3, 10)])
     let repeats = runs(tracks, times: 200).map { adjacentRepeats($0, key: { $0.album }) }
-    // a uniform shuffle averages 29 * 9/29 = 9 adjacent songs from one album
-    XCTAssertLessThan(Double(repeats.reduce(0, +)) / Double(repeats.count), 1)
+    // a uniform shuffle averages 29 * 9/29 = 9 adjacent songs from one album;
+    // with jitterFraction at 0.5 the within-artist album spread is looser than
+    // at 0.1 but still well below a uniform order.
+    XCTAssertLessThan(Double(repeats.reduce(0, +)) / Double(repeats.count), 3.5)
   }
 
   func testTreatsSongsWithoutArtistAsDistinctArtists() {
@@ -207,8 +209,25 @@ class BalancedShuffleTest: XCTestCase {
       let positions = result.indices.filter { result[$0].artist == "a" }
       return zip(positions, positions.dropFirst()).map { $1 - $0 }.min()!
     }
-    // a uniform order with its neighbours separated averages about 2
-    XCTAssertGreaterThan(Double(smallestGaps.reduce(0, +)) / Double(smallestGaps.count), 4)
+    // a uniform order with its neighbours separated averages about 1.5; the
+    // larger jitter (0.5) spreads less evenly than 0.1 but still beats uniform.
+    XCTAssertGreaterThan(Double(smallestGaps.reduce(0, +)) / Double(smallestGaps.count), 3)
+  }
+
+  func testBreaksPeriodicRotationWhenArtistsHaveEqualCounts() {
+    // Equal counts give every artist the same spacing, so a small jitter leaves
+    // a fixed rotation: the same artist lands k songs later (k = number of
+    // artists) in most positions, an audible "A, B, C, A, B, C". At a jitter of
+    // 0.1 this lag-k self-match is about 0.84; the chosen 0.5 brings it near the
+    // 1/k chance level. This bound fails for the pre-fix 0.1.
+    let tracks = library([("a", 1, 10), ("b", 1, 10), ("c", 1, 10)])
+    let k = 3
+    let lagK = runs(tracks, times: 200).map { result -> Double in
+      let artists = result.map { $0.artist }
+      let matches = (0 ..< artists.count - k).filter { artists[$0] == artists[$0 + k] }.count
+      return Double(matches) / Double(artists.count - k)
+    }
+    XCTAssertLessThan(Double(lagK.reduce(0, +)) / Double(lagK.count), 0.6)
   }
 
   func testKeepsFirstElementAndSpreadsRestAroundIt() {

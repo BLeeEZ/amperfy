@@ -242,8 +242,8 @@ extension Array {
   /// (with 10 songs by one artist in a 100-song playlist, 63% of all orders do),
   /// which listeners do not perceive as random. This follows the approach Spotify
   /// described in "How to shuffle songs?" (2014): every artist's songs are
-  /// stretched evenly along the array with a random offset and a small random
-  /// jitter, and the array is ordered by those positions. Songs of one artist are
+  /// stretched evenly along the array with a random offset and a random jitter,
+  /// and the array is ordered by those positions. Songs of one artist are
   /// spread across their albums the same way. Positions wrap around, so an artist
   /// with many songs is as likely to open the array as any other song. A final
   /// pass removes the adjacent repeats the spreading leaves behind. When one
@@ -357,9 +357,21 @@ private enum BalancedShuffle {
     return count <= entries.count - count + 1
   }
 
+  /// Jitter as a fraction of a group's spacing. Spotify's 2014 write-up used
+  /// about 0.1, but with artists of similar song counts that is too small to
+  /// break the regular rotation the even spread creates, leaving an audible
+  /// "A, B, C, A, B, C". 0.5 removes that periodicity: it is the largest jitter
+  /// that still keeps each entry within its own evenly-spaced slot (adjacent
+  /// entries can tie but not cross), so the order stops repeating while the
+  /// spread stays even. The repair pass still guarantees no adjacent repeats;
+  /// the cost is a looser within-artist and within-album spread, still well
+  /// short of uniform.
+  static let jitterFraction = 0.5
+
   /// Stretches every group evenly along a circle of length 1: the k-th of n
-  /// entries lands at k/n plus a random offset per group plus up to 10% of the
-  /// spacing as jitter. `orderGroup` decides which entry takes which slot.
+  /// entries lands at k/n plus a random offset per group plus up to
+  /// jitterFraction of the spacing as jitter. `orderGroup` decides which entry
+  /// takes which slot.
   static func spread<E, G: RandomNumberGenerator>(
     _ entries: [Entry<E>],
     by key: KeyPath<Entry<E>, Key>,
@@ -373,7 +385,7 @@ private enum BalancedShuffle {
       let spacing = 1.0 / Double(ordered.count)
       let offset = random(&generator)
       for (k, entry) in ordered.enumerated() {
-        let jitter = (random(&generator) * 2 - 1) * 0.1 * spacing
+        let jitter = (random(&generator) * 2 - 1) * jitterFraction * spacing
         let position = (Double(k) * spacing + offset + jitter + 1)
           .truncatingRemainder(dividingBy: 1)
         positioned.append((entry, position, random(&generator)))
