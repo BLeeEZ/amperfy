@@ -36,6 +36,9 @@ extension DownloadManager: URLSessionDelegate, URLSessionDownloadDelegate {
       }
       task = urlSession.downloadTask(with: request)
     }
+    // A background session can hand the finished task to a later app process.
+    // The id lets that process find the download again (see taskInfo(for:)).
+    task.taskDescription = downloadTaskInfo.request.id
     tasks[task] = downloadTaskInfo
     task.resume()
   }
@@ -54,7 +57,14 @@ extension DownloadManager: URLSessionDelegate, URLSessionDownloadDelegate {
     // reading or move it to a permanent location in your app’s sandbox container directory before returning from this delegate method.
     // If you choose to open the file for reading, you should do the actual reading in another thread to avoid blocking the delegate queue.
     Task {
-      guard let taskInfo = await tasks[downloadTask] else { return }
+      // On success the download delegate has moved the file to its final place. Remove
+      // whatever is still at this path, so failed and unknown downloads leave nothing in tmp.
+      defer {
+        if let filePath {
+          try? FileManager.default.removeItem(at: filePath)
+        }
+      }
+      guard let taskInfo = await self.taskInfo(for: downloadTask) else { return }
 
       var downloadError: DownloadError?
       if let filePath = filePath,
