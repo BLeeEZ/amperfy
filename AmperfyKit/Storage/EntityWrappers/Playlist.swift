@@ -481,9 +481,22 @@ public class Playlist: Identifyable {
     library.saveContext()
   }
 
-  public func shuffle() {
-    let shuffledItems = managedObject.items.shuffled()
-    guard !shuffledItems.isEmpty else { return }
+  /// Shuffles the items so that songs by the same artist are spread across the
+  /// playlist (see `Array.balancedShuffled`). `firstPlayable` stays at index 0.
+  public func shuffle(keepingFirst firstPlayable: AbstractPlayable? = nil) {
+    let items = managedObject.items
+    guard !items.isEmpty else { return }
+
+    let firstIndex = firstPlayable.flatMap { first in
+      items.firstIndex(where: { $0.playable == first.playableManagedObject })
+    }
+    // objectIDs keep artists of different accounts apart even if their ids match
+    let shuffledItems = items.balancedShuffled(
+      artistKey: { ($0.playable as? SongMO)?.artist?.objectID },
+      albumKey: { ($0.playable as? SongMO)?.album?.objectID },
+      keepingFirst: firstIndex
+    )
+    assert(shuffledItems.count == items.count)
 
     // Reuse entries to preserve duplicate occurrences and avoid orphaned metadata.
     for (index, item) in shuffledItems.enumerated() {
