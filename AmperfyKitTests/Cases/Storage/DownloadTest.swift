@@ -209,6 +209,7 @@ class DownloadTest: XCTestCase {
       )
       return SessionDownloadState(
         error: download.error,
+        isFinishedSuccessfully: download.isFinishedSuccessfully,
         relFilePath: playable.relFilePath,
         contentTypeTranscoded: playable.contentTypeTranscoded,
         logMessages: asyncCompanion.library.getAllLogEntries().map { $0.message }
@@ -218,8 +219,14 @@ class DownloadTest: XCTestCase {
 
   /// Downloads `url` through a real URLSessionDownloadTask that MOCK_DownloadURLProtocol answers,
   /// handled by the app's PlayableDownloadDelegate. Waits until the download failed (and its
-  /// error was logged) or was cached.
-  private func sessionDownload(url: URL) async throws -> SessionDownloadState {
+  /// error was logged) or was cached and marked finished.
+  /// With `isStartedByEarlierAppLaunch` the manager does not know the task, as when a background
+  /// session hands a new app process the finished task of an earlier one.
+  private func sessionDownload(
+    url: URL,
+    isStartedByEarlierAppLaunch: Bool = false
+  ) async throws
+    -> SessionDownloadState {
     let song = createUncachedSong(id: UUID().uuidString, account: account)
     let download = createDownload(for: song, account: account)
     // object IDs are only permanent after saving
@@ -275,7 +282,13 @@ class DownloadTest: XCTestCase {
       title: "song",
       info: DownloadElementInfo(objectId: songObjectID, type: .playable)
     )
-    await downloadManager.fetch(downloadTaskInfo: DownloadTaskInfo(request: request, url: url))
+    if isStartedByEarlierAppLaunch {
+      let task = urlSession.downloadTask(with: url)
+      task.taskDescription = download.id
+      task.resume()
+    } else {
+      await downloadManager.fetch(downloadTaskInfo: DownloadTaskInfo(request: request, url: url))
+    }
 
     var state = try await readSessionDownloadState(
       downloadObjectID: downloadObjectID,
@@ -289,7 +302,8 @@ class DownloadTest: XCTestCase {
         storage: asyncStorage
       )
       let isFailedAndLogged = state.error != nil && !state.logMessages.isEmpty
-      return isFailedAndLogged || state.relFilePath != nil
+      let isCachedAndFinished = state.relFilePath != nil && state.isFinishedSuccessfully
+      return isFailedAndLogged || isCachedAndFinished
     }
     return state
   }
@@ -304,6 +318,31 @@ class DownloadTest: XCTestCase {
     }
     XCTAssertTrue(FileManager.default.fileExists(atPath: absFilePath.path))
     try? CacheFileManager.shared.removeItem(at: absFilePath, accountInfo: account.info)
+  }
+
+  private func tmpDirectoryFiles() -> Set<String> {
+    let tmpPath = FileManager.default.temporaryDirectory.path
+    return Set((try? FileManager.default.contentsOfDirectory(atPath: tmpPath)) ?? [])
+  }
+
+  func testSessionDownloadOfAnEarlierAppLaunchIsCached() async throws {
+    let state = try await sessionDownload(
+      url: MOCK_DownloadURLProtocol.url(statusCode: 200, contentType: "audio/mpeg", size: 50_000),
+      isStartedByEarlierAppLaunch: true
+    )
+    XCTAssertNil(state.error)
+    XCTAssertTrue(state.isFinishedSuccessfully)
+    XCTAssertEqual(state.contentTypeTranscoded, "audio/mpeg")
+    assertCachedAndRemove(state)
+  }
+
+  func testFailedSessionDownloadLeavesNoFileInTmp() async throws {
+    let tmpFilesBefore = tmpDirectoryFiles()
+    let state = try await sessionDownload(
+      url: MOCK_DownloadURLProtocol.url(statusCode: 404, contentType: "audio/mpeg", size: 50_000)
+    )
+    XCTAssertEqual(state.error, .apiErrorResponse)
+    try await waitUntil { self.tmpDirectoryFiles().subtracting(tmpFilesBefore).isEmpty }
   }
 
   func testSessionDownloadWithErrorStatusIsNotCached() async throws {
@@ -355,6 +394,7 @@ class DownloadTest: XCTestCase {
 
 private struct SessionDownloadState: Sendable {
   let error: DownloadError?
+  let isFinishedSuccessfully: Bool
   let relFilePath: URL?
   let contentTypeTranscoded: String?
   let logMessages: [String]

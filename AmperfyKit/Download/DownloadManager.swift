@@ -372,6 +372,30 @@ actor DownloadManager: NSObject, DownloadManageable {
     }
   }
 
+  /// The download a finished task belongs to.
+  /// A background URLSession keeps downloading after the app process ends, and the system
+  /// launches the app again to deliver the file. The new process did not start the task, so
+  /// `tasks` does not know it. This method then looks the download up by the id that
+  /// `fetch(downloadTaskInfo:)` stored in the task's description. Without it the new process
+  /// drops the file and starts the same download again. The system ends the process, launches
+  /// it again when that download finishes, and the same steps repeat over and over.
+  func taskInfo(for task: URLSessionTask) async -> DownloadTaskInfo? {
+    if let taskInfo = tasks[task] { return taskInfo }
+    guard let id = task.taskDescription, !id.isEmpty,
+          let url = task.originalRequest?.url,
+          let request = await requestManager.getRequestedDownload(id: id)
+    else { return nil }
+    os_log(
+      "Finishing a download started by an earlier app launch: %s",
+      log: log,
+      type: .info,
+      request.title
+    )
+    let taskInfo = DownloadTaskInfo(request: request, url: url)
+    tasks[task] = taskInfo
+    return taskInfo
+  }
+
   private func addDownloadTaskOperation(downloadRequest: DownloadRequest) {
     let existingOperation = taskOperations[downloadRequest]
     // the operation must be unique

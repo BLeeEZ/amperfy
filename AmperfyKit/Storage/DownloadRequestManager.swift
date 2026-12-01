@@ -213,6 +213,24 @@ final class DownloadRequestManager: Sendable {
     return requestedDownloads ?? []
   }
 
+  /// The pending download with this id, or nil when it is finished, failed, canceled or gone.
+  func getRequestedDownload(id: String) async -> DownloadRequest? {
+    try? await storage.performAndGet { asyncCompanion -> DownloadRequest? in
+      let account = asyncCompanion.library.getAccount(managedObjectId: self.accountObjectId)
+      guard let download = asyncCompanion.library.getDownload(account: account, id: id),
+            download.finishDate == nil,
+            download.errorDate == nil,
+            let info = download.threadSafeInfo
+      else { return nil }
+      return DownloadRequest(
+        objectID: download.managedObject.objectID,
+        id: download.id,
+        title: download.title,
+        info: info
+      )
+    }
+  }
+
   func clearFinishedDownloads() async {
     let downloadPredicateFormat = await getDownloadDelegateCB().requestPredicate.predicateFormat
     try? await storage.perform { asyncCompanion in
