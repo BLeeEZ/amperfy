@@ -148,13 +148,25 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
   #if targetEnvironment(macCatalyst)
     private static let minimumWindowSize = CGSize(width: 400, height: 300)
-    /// Frame of the last main window that was closed in this app run. Closing the window
-    /// (e.g. Cmd+W) discards its scene session, so macOS
-    /// cannot restore the frame and the next main window would open in the default size.
-    private static var lastClosedFrame: CGRect?
+    private static let mainWindowFrameDefaultsKey = "macos.mainWindowFrame"
+    /// Frame of the last main window, kept across app launches. Closing the window
+    /// (e.g. Cmd+W) discards its scene session and a quit does not reliably disconnect
+    /// the scene, so macOS cannot restore the frame on its own.
+    private static var lastMainWindowFrame: CGRect? {
+      get {
+        UserDefaults.standard.string(forKey: mainWindowFrameDefaultsKey)
+          .map(NSCoder.cgRect(for:))
+      }
+      set {
+        UserDefaults.standard.set(
+          newValue.map(NSCoder.string(for:)),
+          forKey: mainWindowFrameDefaultsKey
+        )
+      }
+    }
 
     private func restoreMainWindowFrame(of windowScene: UIWindowScene) {
-      guard let frame = Self.lastClosedFrame,
+      guard let frame = Self.lastMainWindowFrame,
             frame != windowScene.effectiveGeometry.systemFrame
       else { return }
       windowScene.requestGeometryUpdate(.Mac(systemFrame: frame)) { [weak self] error in
@@ -173,7 +185,14 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       guard frame.width >= Self.minimumWindowSize.width,
             frame.height >= Self.minimumWindowSize.height
       else { return }
-      Self.lastClosedFrame = frame
+      Self.lastMainWindowFrame = frame
+    }
+
+    func windowScene(
+      _ windowScene: UIWindowScene,
+      didUpdateEffectiveGeometry previousEffectiveGeometry: UIWindowScene.Geometry
+    ) {
+      rememberMainWindowFrame(of: windowScene)
     }
   #endif
 
