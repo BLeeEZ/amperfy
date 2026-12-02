@@ -26,7 +26,7 @@ import UIKit
 class PodcastDetailVC: SingleFetchedResultsTableViewController<PodcastEpisodeMO> {
   override var sceneTitle: String? { podcast.name }
 
-  private let podcast: Podcast
+  let podcast: Podcast
   var episodeToScrollTo: PodcastEpisode?
   private var fetchedResultsController: PodcastEpisodesFetchedResultsController!
   private var optionsButton: UIBarButtonItem!

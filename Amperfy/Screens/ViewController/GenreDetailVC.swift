@@ -26,7 +26,7 @@ import UIKit
 class GenreDetailVC: MultiSourceTableViewController {
   override var sceneTitle: String? { genre.name }
 
-  private let genre: Genre
+  let genre: Genre
 
   private var artistsFetchedResultsController: GenreArtistsFetchedResultsController!
   private var albumsFetchedResultsController: GenreAlbumsFetchedResultsController!

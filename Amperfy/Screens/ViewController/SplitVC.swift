@@ -57,7 +57,7 @@ class SplitVC: UISplitViewController {
       ),
       for: .primary
     )
-    setViewController(defaultSecondaryVC, for: .secondary)
+    setViewController(initialSecondaryVC, for: .secondary)
     primaryEdge = .leading
     primaryBackgroundStyle = .sidebar
 
@@ -153,16 +153,54 @@ class SplitVC: UISplitViewController {
   }
 
   func embeddInNavigation(vc: UIViewController) -> UINavigationController {
-    OfflineIndicatingNavigationController(rootViewController: vc)
+    let nav = OfflineIndicatingNavigationController(rootViewController: vc)
+    nav.delegate = self
+    return nav
   }
 
-  var defaultSecondaryVC: UINavigationController {
-    embeddInNavigation(vc: TabNavigatorItem.home.getController(account: account))
+  /// The screen the app was left on, Home if there is none
+  var initialSecondaryVC: UINavigationController {
+    let destination = MainScreenDestination.restored(
+      libraryItemsInUse: appDelegate.storage.settings.accounts.getSetting(account.info).read
+        .libraryDisplaySettings.inUse
+    )
+    let root: UIViewController = switch destination {
+    case let .tab(tab):
+      tab.getController(account: account)
+    case let .library(library):
+      library.controller(account: account, settings: appDelegate.storage.settings)
+    }
+    let nav = embeddInNavigation(vc: root)
+    // reopen the detail screens (e.g. an artist) that were open on top of it
+    for saved in SavedDetailScreen.restored() {
+      guard let vc = saved.makeViewController(
+        account: account,
+        library: appDelegate.storage.main.library
+      ) else { break }
+      nav.pushViewController(vc, animated: false)
+    }
+    return nav
   }
 
   public func push(vc: UIViewController) {
     let secondaryVC = viewController(for: .secondary) as? UINavigationController
     secondaryVC?.pushViewController(vc, animated: false)
+  }
+}
+
+// MARK: UINavigationControllerDelegate
+
+extension SplitVC: UINavigationControllerDelegate {
+  func navigationController(
+    _ navigationController: UINavigationController,
+    didShow viewController: UIViewController,
+    animated: Bool
+  ) {
+    guard navigationController === self.viewController(for: .secondary) else { return }
+    SavedDetailScreen.remember(
+      navigationController.viewControllers.dropFirst()
+        .compactMap { SavedDetailScreen(viewController: $0) }
+    )
   }
 }
 
