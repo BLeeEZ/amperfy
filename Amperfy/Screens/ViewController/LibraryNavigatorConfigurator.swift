@@ -56,6 +56,124 @@ final class LibraryNavigatorItem: Hashable, Sendable {
   }
 }
 
+// MARK: - MainScreenDestination
+
+/// The top level screen of the main window that is selected in the sidebar. It is remembered
+/// so that the app opens on the screen the user left it on.
+enum MainScreenDestination: Equatable {
+  case tab(TabNavigatorItem)
+  case library(LibraryDisplayType)
+
+  private static let defaultsKey = "macos.lastMainScreen"
+  private static let tabPrefix = "tab:"
+  private static let libraryPrefix = "library:"
+
+  static let fallback = MainScreenDestination.tab(.home)
+
+  init?(item: LibraryNavigatorItem) {
+    if let library = item.library {
+      self = .library(library)
+    } else if let tab = item.tab {
+      self = .tab(tab)
+    } else {
+      return nil
+    }
+  }
+
+  private init?(rawValue: String) {
+    if rawValue.hasPrefix(Self.tabPrefix),
+       let raw = Int(rawValue.dropFirst(Self.tabPrefix.count)),
+       let tab = TabNavigatorItem(rawValue: raw) {
+      self = .tab(tab)
+    } else if rawValue.hasPrefix(Self.libraryPrefix),
+              let raw = Int(rawValue.dropFirst(Self.libraryPrefix.count)),
+              let library = LibraryDisplayType(rawValue: raw) {
+      self = .library(library)
+    } else {
+      return nil
+    }
+  }
+
+  private var rawValue: String {
+    switch self {
+    case let .tab(tab): return Self.tabPrefix + String(tab.rawValue)
+    case let .library(library): return Self.libraryPrefix + String(library.rawValue)
+    }
+  }
+
+  func remember() {
+    UserDefaults.standard.set(rawValue, forKey: Self.defaultsKey)
+  }
+
+  /// The remembered destination, or Home if there is none or it is not shown in the sidebar
+  /// anymore (e.g. the library item was disabled in the meantime).
+  static func restored(libraryItemsInUse: [LibraryDisplayType]) -> MainScreenDestination {
+    guard let raw = UserDefaults.standard.string(forKey: defaultsKey),
+          let destination = MainScreenDestination(rawValue: raw)
+    else { return fallback }
+    if case let .library(library) = destination, !libraryItemsInUse.contains(library) {
+      return fallback
+    }
+    return destination
+  }
+}
+
+// MARK: - SavedDetailScreen
+
+/// A detail screen pushed on top of the main screen. Only its identity is remembered.
+enum SavedDetailScreen: Codable, Equatable {
+  case artist(id: String)
+  case album(id: String)
+  case playlist(id: String)
+  case genre(id: String)
+  case podcast(id: String)
+
+  private static let defaultsKey = "macos.lastDetailStack"
+
+  init?(viewController: UIViewController) {
+    switch viewController {
+    case let vc as ArtistDetailVC: self = .artist(id: vc.artist.id)
+    case let vc as AlbumDetailVC: self = .album(id: vc.album.id)
+    case let vc as PlaylistDetailVC: self = .playlist(id: vc.playlist.id)
+    case let vc as GenreDetailVC: self = .genre(id: vc.genre.id)
+    case let vc as PodcastDetailVC: self = .podcast(id: vc.podcast.id)
+    default: return nil
+    }
+  }
+
+  @MainActor
+  func makeViewController(account: Account, library: LibraryStorage) -> UIViewController? {
+    switch self {
+    case let .artist(id):
+      return library.getArtist(for: account, id: id)
+        .map { AppStoryboard.Main.segueToArtistDetail(account: account, artist: $0) }
+    case let .album(id):
+      return library.getAlbum(for: account, id: id, isDetailFaultResolution: false)
+        .map { AppStoryboard.Main.segueToAlbumDetail(account: account, album: $0) }
+    case let .playlist(id):
+      return library.getPlaylist(for: account, id: id)
+        .map { AppStoryboard.Main.segueToPlaylistDetail(account: account, playlist: $0) }
+    case let .genre(id):
+      return library.getGenre(for: account, id: id)
+        .map { AppStoryboard.Main.segueToGenreDetail(account: account, genre: $0) }
+    case let .podcast(id):
+      return library.getPodcast(for: account, id: id)
+        .map { AppStoryboard.Main.segueToPodcastDetail(account: account, podcast: $0) }
+    }
+  }
+
+  static func remember(_ stack: [SavedDetailScreen]) {
+    UserDefaults.standard.set(try? JSONEncoder().encode(stack), forKey: defaultsKey)
+  }
+
+  static func restored() -> [SavedDetailScreen] {
+    guard let data = UserDefaults.standard.data(forKey: defaultsKey),
+          let stack = try? JSONDecoder().decode([SavedDetailScreen].self, from: data)
+    else { return [] }
+    return stack
+  }
+}
+
 // MARK: - TabNavigatorItem
 
 enum TabNavigatorItem: Int, Hashable, CaseIterable {
@@ -165,14 +283,26 @@ class LibraryNavigatorConfigurator: NSObject {
   func viewIsAppearing(navigationItem: UINavigationItem, collectionView: UICollectionView) {
     #if targetEnvironment(macCatalyst) // ok
       if self.collectionView.indexPathsForSelectedItems?.first == nil {
-        // select Home
-        self.collectionView.selectItem(
-          at: IndexPath(row: TabNavigatorItem.home.rawValue, section: 0),
-          animated: false,
-          scrollPosition: .top
-        )
+        // select the screen shown in the main window, which is the remembered one
+        selectItem(for: restoredDestination)
       }
     #endif
+  }
+
+  var restoredDestination: MainScreenDestination {
+    MainScreenDestination.restored(
+      libraryItemsInUse: editor.orderedCheckedItems.compactMap(\.library)
+    )
+  }
+
+  private func selectItem(for destination: MainScreenDestination) {
+    let item: LibraryNavigatorItem? = switch destination {
+    case let .tab(tab): offsetData.first { $0.tab == tab }
+    case let .library(library): libraryItems[library]
+    }
+    let indexPath = item.flatMap { dataSource.indexPath(for: $0) }
+      ?? IndexPath(row: TabNavigatorItem.home.rawValue, section: 0)
+    collectionView.selectItem(at: indexPath, animated: false, scrollPosition: .top)
   }
 
   @MainActor @objc
