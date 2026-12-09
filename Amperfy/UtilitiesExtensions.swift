@@ -578,3 +578,51 @@ extension UISearchBar {
     return appDelegate.storage.settings.user.isOfflineMode
   }
 }
+
+// MARK: - iOS 18 - 25 fallbacks for Liquid Glass (iOS 26)
+
+extension UIButton.Configuration {
+  /// `.glass()` from iOS 26 on, `.gray()` before.
+  static func glassOrGray() -> UIButton.Configuration {
+    if #available(iOS 26.0, *) {
+      return .glass()
+    }
+    return .gray()
+  }
+
+  /// `.prominentGlass()` from iOS 26 on, `.filled()` before.
+  static func prominentGlassOrFilled() -> UIButton.Configuration {
+    if #available(iOS 26.0, *) {
+      return .prominentGlass()
+    }
+    return .filled()
+  }
+}
+
+extension UIVisualEffectView {
+  /// Liquid Glass (not interactive) from iOS 26 on, a system material blur before.
+  func applyGlassOrBlur(tintColor: UIColor? = nil) {
+    if #available(iOS 26.0, *) {
+      let glassEffect = UIGlassEffect(style: .regular)
+      glassEffect.isInteractive = false
+      glassEffect.tintColor = tintColor
+      effect = glassEffect
+    } else {
+      effect = UIBlurEffect(style: .systemThinMaterial)
+      contentView.backgroundColor = tintColor
+    }
+  }
+}
+
+extension UIView {
+  /// `cornerConfiguration` from iOS 26 on, the layer's continuous corner radius before.
+  func applyCornerRadius(_ radius: CGFloat) {
+    if #available(iOS 26.0, *) {
+      cornerConfiguration = .corners(radius: UICornerRadius(floatLiteral: radius))
+    } else {
+      layer.cornerRadius = radius
+      layer.cornerCurve = .continuous
+      clipsToBounds = true
+    }
+  }
+}

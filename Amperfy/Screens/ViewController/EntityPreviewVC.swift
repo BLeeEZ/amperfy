@@ -865,7 +865,8 @@ class EntityPreviewActionBuilder {
     } else if let popupPlayer = rootView as? PopupPlayerVC {
       popupPlayer.tableView.reloadData()
     }
-    if let splitVC = rootView as? SplitVC,
+    if #available(iOS 26.0, *),
+       let splitVC = rootView as? SplitVC,
        let queueVC = splitVC.viewController(for: .inspector) as? QueueVC {
       queueVC.tableView?.reloadData()
     }

@@ -57,9 +57,9 @@ extension CarPlaySceneDelegate {
     return librarySections
   }
 
-  func createLibraryTypeImageRowElement(type: LibraryDisplayType) -> CPListImageRowItemRowElement {
+  func createLibraryTypeImageRowElement(type: LibraryDisplayType) -> CarPlayImageRowElement {
     let baseImage = type.image
-    let element = CPListImageRowItemRowElement(
+    let element = CarPlayImageRowElement(
       image: UIImage.createArtwork(
         with: baseImage,
         iconSizeType: .small,
@@ -73,14 +73,14 @@ extension CarPlaySceneDelegate {
   }
 
   func createLibraryNavigationTypeSection() -> CPListSection {
-    var libDisplayItems = [CPListImageRowItemRowElement]()
+    var libDisplayItems = [CarPlayImageRowElement]()
     for libDisplayType in appDelegate.storage.settings.accounts.getSetting(activeAccountInfo).read
       .libraryDisplaySettings.inUse {
       guard libDisplayType.isVisibleInCarPlay else { continue }
       let element = createLibraryTypeImageRowElement(type: libDisplayType)
       libDisplayItems.append(element)
     }
-    let libDisplayRow = CPListImageRowItem(
+    let libDisplayRow = CPListImageRowItem.create(
       text: nil,
       elements: libDisplayItems,
       allowsMultipleLines: true
@@ -134,8 +134,8 @@ extension CarPlaySceneDelegate {
   }
 
   func createPlayRandomSection() -> CPListSection {
-    var playRandomItems = [CPListImageRowItemRowElement]()
-    let playRandomAlbumsItem = CPListImageRowItemRowElement(
+    var playRandomItems = [CarPlayImageRowElement]()
+    let playRandomAlbumsItem = CarPlayImageRowElement(
       image: UIImage.createArtwork(
         with: UIImage.album,
         iconSizeType: .small,
@@ -146,7 +146,7 @@ extension CarPlaySceneDelegate {
       title: Self.playRandomAlbumsTitle, subtitle: nil
     )
     playRandomItems.append(playRandomAlbumsItem)
-    let playRandomSongsItem = CPListImageRowItemRowElement(
+    let playRandomSongsItem = CarPlayImageRowElement(
       image: UIImage.createArtwork(
         with: UIImage.musicalNotes,
         iconSizeType: .small,
@@ -158,7 +158,7 @@ extension CarPlaySceneDelegate {
     )
     playRandomItems.append(playRandomSongsItem)
 
-    let playRandomRow = CPListImageRowItem(
+    let playRandomRow = CPListImageRowItem.create(
       text: nil,
       elements: playRandomItems,
       allowsMultipleLines: false
@@ -186,9 +186,9 @@ extension CarPlaySceneDelegate {
   }
 
   func createQuickActionsSection() -> CPListSection? {
-    var quickActionItems = [CPListImageRowItemRowElement]()
+    var quickActionItems = [CarPlayImageRowElement]()
     if appDelegate.player.musicItemCount > 0 {
-      let item = CPListImageRowItemRowElement(
+      let item = CarPlayImageRowElement(
         image: UIImage.createArtwork(
           with: UIImage.musicalNotes,
           iconSizeType: .small,
@@ -201,7 +201,7 @@ extension CarPlaySceneDelegate {
       quickActionItems.append(item)
     }
     if appDelegate.player.podcastItemCount > 0 {
-      let item = CPListImageRowItemRowElement(
+      let item = CarPlayImageRowElement(
         image: UIImage.createArtwork(
           with: UIImage.podcast,
           iconSizeType: .small,
@@ -214,7 +214,7 @@ extension CarPlaySceneDelegate {
       quickActionItems.append(item)
     }
     if appDelegate.storage.settings.accounts.allAccounts.count > 1 {
-      let switchAccountItem = CPListImageRowItemRowElement(
+      let switchAccountItem = CarPlayImageRowElement(
         image: UIImage.createArtwork(
           with: UIImage.userPerson,
           iconSizeType: .small,
@@ -229,7 +229,7 @@ extension CarPlaySceneDelegate {
 
     guard !quickActionItems.isEmpty else { return nil }
 
-    let quickActionsRow = CPListImageRowItem(
+    let quickActionsRow = CPListImageRowItem.create(
       text: nil,
       elements: quickActionItems,
       allowsMultipleLines: false

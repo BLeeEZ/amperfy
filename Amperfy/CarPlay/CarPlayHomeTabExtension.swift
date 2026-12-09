@@ -48,7 +48,18 @@ extension CarPlaySceneDelegate {
         if alreadyCreatedData !=
           requestedData {
           let imageRowElements = createHomeRowImageElements(section: section, isDetail: false)
-          row.elements = imageRowElements
+          if !row.setCarPlayElements(imageRowElements) {
+            // before iOS 26 a row's titles can't change: replace the row
+            let newRow = makeHomeRow(
+              home: sharedHome,
+              section: section,
+              isDetailTemplate: false,
+              elements: imageRowElements
+            )
+            homeImageRows[section] = newRow
+            imageRows.append(newRow)
+            continue
+          }
         }
         imageRows.append(row)
       } else if let row = createHomeRow(section: section, isDetailTemplate: false) {
@@ -70,6 +81,21 @@ extension CarPlaySceneDelegate {
     }
 
     let imageRowElements = createHomeRowImageElements(section: section, isDetail: isDetailTemplate)
+    return makeHomeRow(
+      home: sharedHome,
+      section: section,
+      isDetailTemplate: isDetailTemplate,
+      elements: imageRowElements
+    )
+  }
+
+  private func makeHomeRow(
+    home sharedHome: HomeManager,
+    section: HomeSection,
+    isDetailTemplate: Bool,
+    elements imageRowElements: [CarPlayImageRowElement]
+  )
+    -> CPListImageRowItem {
     let isRandomSection = section.isRandomSection
 
     var title: String?
@@ -79,7 +105,7 @@ extension CarPlaySceneDelegate {
       title = "Refresh"
     }
 
-    let row = CPListImageRowItem(
+    let row = CPListImageRowItem.create(
       text: title,
       elements: imageRowElements,
       allowsMultipleLines: isDetailTemplate
@@ -114,7 +140,22 @@ extension CarPlaySceneDelegate {
             break
           }
           if section.isRandomSection {
-            row.elements = createHomeRowImageElements(section: section, isDetail: true)
+            let elements = createHomeRowImageElements(section: section, isDetail: true)
+            if !row.setCarPlayElements(elements) {
+              // before iOS 26 a row's titles can't change: replace the detail template's row
+              let newRow = makeHomeRow(
+                home: sharedHome,
+                section: section,
+                isDetailTemplate: true,
+                elements: elements
+              )
+              // only in the detail template that shows this row: the user may have navigated away
+              if let detailTemplate = interfaceController?.templates
+                .compactMap({ $0 as? CPListTemplate })
+                .first(where: { $0.sections.first?.items.first as? CPListImageRowItem === row }) {
+                detailTemplate.updateSections([CPListSection(items: [newRow])])
+              }
+            }
           }
           completion()
         }
@@ -167,7 +208,7 @@ extension CarPlaySceneDelegate {
     section: HomeSection,
     isDetail: Bool
   )
-    -> [CPListImageRowItemRowElement] {
+    -> [CarPlayImageRowElement] {
     guard let sharedHome else { return [] }
 
     let alreadyCreatedData = homeRowData[section]
@@ -175,7 +216,7 @@ extension CarPlaySceneDelegate {
     if !isDetail,
        alreadyCreatedData ==
        requestedData {
-      return homeImageRows[section]?.elements as? [CPListImageRowItemRowElement] ?? []
+      return homeImageRows[section]?.carPlayElements ?? []
     }
     if !isDetail {
       homeRowData[section] = requestedData
@@ -185,7 +226,7 @@ extension CarPlaySceneDelegate {
       }
     }
 
-    var imageRowElements = [CPListImageRowItemRowElement]()
+    var imageRowElements = [CarPlayImageRowElement]()
     let items = requestedData ?? []
     for item in items {
       var image: UIImage?
@@ -214,7 +255,7 @@ extension CarPlaySceneDelegate {
             .getArtworkCollection(theme: getPreference(activeAccountInfo).theme).defaultArtworkType
         )
 
-      let element = CPListImageRowItemRowElement(
+      let element = CarPlayImageRowElement(
         image: displayImage,
         title: item.playableContainable.name,
         subtitle: item.playableContainable.subtitle

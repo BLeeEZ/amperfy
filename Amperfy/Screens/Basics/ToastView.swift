@@ -131,8 +131,7 @@ struct ToastView: View {
       text.hidden()
       if isShown {
         text
-          .glassEffect(.regular.tint(color), in: .capsule)
-          .glassEffectTransition(.materialize)
+          .toastBackground(tint: color)
           .contentShape(.capsule)
           .onTapGesture(perform: handleTap)
           .accessibilityElement(children: .combine)
@@ -190,6 +189,22 @@ extension LogEntryType {
     switch self {
     case .apiError, .error: return Color(uiColor: UIColor(named: "ToastError") ?? .systemRed)
     case .debug, .info: return Color(uiColor: UIColor(named: "ToastInfo") ?? .defaultBlue)
+    }
+  }
+}
+
+// MARK: - Toast background
+
+extension View {
+  /// Liquid Glass capsule from iOS 26 on, a tinted material capsule before.
+  @ViewBuilder
+  fileprivate func toastBackground(tint: Color) -> some View {
+    if #available(iOS 26.0, *) {
+      glassEffect(.regular.tint(tint), in: .capsule)
+        .glassEffectTransition(.materialize)
+    } else {
+      background(.regularMaterial, in: Capsule())
+        .background(tint, in: Capsule())
     }
   }
 }

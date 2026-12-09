@@ -30,7 +30,10 @@ struct OpenAppWithConfigurationIntent: AppIntent {
   static let intentClassName = "OpenAppWithConfigurationIntent"
   static let title: LocalizedStringResource = "Open With Configuration"
   static let description = IntentDescription("Open a specific account in online/offline mode.")
-  static let supportedModes: IntentModes = .foreground(.deferred)
+  @available(iOS 26.0, *)
+  static var supportedModes: IntentModes { .foreground(.deferred) }
+  // before iOS 26 (no supportedModes)
+  static let openAppWhenRun = true
 
   @Parameter(
     title: "Account",

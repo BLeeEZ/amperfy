@@ -154,7 +154,9 @@ class SearchVC: BasicTableViewController {
     accountObjectId = account.managedObject.objectID
     searchHistory = appDelegate.storage.main.library.getSearchHistory(for: account)
     updateDataSource(animated: false)
-    navigationController?.navigationItem.searchBarPlacementAllowsExternalIntegration = true
+    if #available(iOS 26.0, *) {
+      navigationController?.navigationItem.searchBarPlacementAllowsExternalIntegration = true
+    }
 
     tableView.register(nibName: PlaylistTableCell.typeName)
     tableView.register(nibName: GenericTableCell.typeName)

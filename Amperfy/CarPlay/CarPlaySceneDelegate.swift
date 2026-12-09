@@ -236,8 +236,8 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
   struct EntityImageRowContainer {
     let entity: AbstractLibraryEntity
     let item: HomeItem
-    var homeRow: [CPListImageRowItemRowElement]
-    var detailRow: [CPListImageRowItemRowElement]
+    var homeRow: [CarPlayImageRowElement]
+    var detailRow: [CarPlayImageRowElement]
   }
 
   var homeImageRows: [HomeSection: CPListImageRowItem] = [:]
@@ -484,7 +484,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
         useCache: false
       )
       for rowImage in imageRowImages {
-        rowImage.image = image.carPlayImage(carTraitCollection: traits)
+        rowImage.updateImage(image.carPlayImage(carTraitCollection: traits))
       }
     }
 
@@ -496,21 +496,22 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
        listTemplate.sections.count == 1,
        let detailRow = listTemplate.sections.first?.items.first as? CPListImageRowItem,
        var container = homeArtworkUpdate[downloadNotification.id] {
-      var newCreatedRowImages = [CPListImageRowItemRowElement]()
+      var newCreatedRowImages = [CarPlayImageRowElement]()
       for detailRowImage in container.detailRow {
-        if let elementIndex = detailRow.elements.firstIndex(where: { $0 == detailRowImage }) {
+        if let elementIndex = detailRow.carPlayElements
+          .firstIndex(where: { $0 === detailRowImage }) {
           let image = LibraryEntityImage.getImageToDisplayImmediately(
             libraryEntity: container.entity,
             themePreference: getPreference(activeAccountInfo).theme,
             artworkDisplayPreference: getPreference(activeAccountInfo).artworkDisplayPreference,
             useCache: false
           )
-          let newElement = CPListImageRowItemRowElement(
+          let newElement = CarPlayImageRowElement(
             image: image.carPlayImage(carTraitCollection: traits),
             title: container.item.playableContainable.name,
             subtitle: container.item.playableContainable.subtitle
           )
-          detailRow.elements[elementIndex] = newElement
+          detailRow.replaceCarPlayElement(at: elementIndex, with: newElement)
           newCreatedRowImages.append(newElement)
         }
       }
@@ -1365,6 +1366,114 @@ extension CarPlaySceneDelegate: CPInterfaceControllerDelegate {
         podcastDetailFetchController = nil
         podcastDetailSection = nil
       }
+    }
+  }
+}
+
+// MARK: - CarPlayImageRowElement
+
+/// One image of a CarPlay image row, with its title.
+///
+/// Stands in for `CPListImageRowItemRowElement`, which only exists from iOS 26 on. From iOS 26
+/// on it is backed by such an element; before, by an image and title of the row created with
+/// `CPListImageRowItem(text:images:imageTitles:)` (iOS 17.4).
+@MainActor
+final class CarPlayImageRowElement {
+  let title: String?
+  let subtitle: String?
+  private(set) var image: UIImage
+  fileprivate weak var rowItem: CPListImageRowItem?
+  fileprivate var nativeElement: AnyObject? // CPListImageRowItemRowElement (iOS 26)
+
+  init(image: UIImage, title: String?, subtitle: String?) {
+    self.image = image
+    self.title = title
+    self.subtitle = subtitle
+  }
+
+  func updateImage(_ image: UIImage) {
+    self.image = image
+    if #available(iOS 26.0, *) {
+      (nativeElement as? CPListImageRowItemRowElement)?.image = image
+    } else if let rowItem {
+      rowItem.update(rowItem.carPlayElements.map(\.image))
+    }
+  }
+
+  @available(iOS 26.0, *)
+  fileprivate func createNativeElement() -> CPListImageRowItemRowElement {
+    let element = CPListImageRowItemRowElement(image: image, title: title, subtitle: subtitle)
+    nativeElement = element
+    return element
+  }
+}
+
+nonisolated(unsafe) private var carPlayElementsKey: UInt8 = 0
+
+extension CPListImageRowItem {
+  static func create(
+    text: String?,
+    elements: [CarPlayImageRowElement],
+    allowsMultipleLines: Bool
+  )
+    -> CPListImageRowItem {
+    let item: CPListImageRowItem
+    if #available(iOS 26.0, *) {
+      item = CPListImageRowItem(
+        text: text,
+        elements: elements.map { $0.createNativeElement() },
+        allowsMultipleLines: allowsMultipleLines
+      )
+    } else {
+      item = CPListImageRowItem(
+        text: text ?? "",
+        images: elements.map(\.image),
+        imageTitles: elements.map { $0.title ?? "" }
+      )
+    }
+    item.carPlayElements = elements
+    return item
+  }
+
+  /// The elements this row was created with (or last set to), in display order.
+  fileprivate(set) var carPlayElements: [CarPlayImageRowElement] {
+    get {
+      objc_getAssociatedObject(self, &carPlayElementsKey) as? [CarPlayImageRowElement] ?? []
+    }
+    set {
+      newValue.forEach { $0.rowItem = self }
+      objc_setAssociatedObject(
+        self,
+        &carPlayElementsKey,
+        newValue,
+        .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+      )
+    }
+  }
+
+  /// Replaces all elements in place. Before iOS 26 a row's titles can't change: returns false,
+  /// and the caller has to create a new row instead.
+  func setCarPlayElements(_ elements: [CarPlayImageRowElement]) -> Bool {
+    guard #available(iOS 26.0, *) else { return false }
+    self.elements = elements.map { $0.createNativeElement() }
+    carPlayElements = elements
+    return true
+  }
+
+  /// Replaces one element. Before iOS 26 only its image changes (titles can't be updated).
+  func replaceCarPlayElement(at index: Int, with element: CarPlayImageRowElement) {
+    var current = carPlayElements
+    guard current.indices.contains(index) else { return }
+    current[index] = element
+    if #available(iOS 26.0, *) {
+      var natives = elements
+      guard natives.indices.contains(index) else { return }
+      natives[index] = element.createNativeElement()
+      elements = natives
+      carPlayElements = current
+    } else {
+      carPlayElements = current
+      update(current.map(\.image))
     }
   }
 }

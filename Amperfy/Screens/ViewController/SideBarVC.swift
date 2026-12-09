@@ -59,10 +59,10 @@ class SideBarVC: KeyCommandCollectionViewController {
       navigationItem: navigationItem,
       collectionView: collectionView
     )
-    if #available(macCatalyst 27.0, *) {
+    if #available(macCatalyst 27.0, iOS 26.0, *) {
       // soft top border -> works fine on macOS 27, no sidebar item is covered
       collectionView.topEdgeEffect.style = .soft
-    } else {
+    } else if #available(iOS 26.0, *) {
       // hard top border -> other glass effect is to big and covers top sidebar elements
       collectionView.topEdgeEffect.style = .hard
     }
