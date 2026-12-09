@@ -126,7 +126,7 @@ extension CarPlaySceneDelegate {
       completion()
     }
     let libDisplaySection = CPListSection(
-      items: [libDisplayRow],
+      items: libDisplayRow.displayRows(),
       header: "Library",
       sectionIndexTitle: nil
     )

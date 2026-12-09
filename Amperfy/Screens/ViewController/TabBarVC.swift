@@ -215,22 +215,24 @@ class TabBarVC: UITabBarController {
 
   private static let floatingMiniPlayerMargin: CGFloat = 8.0
   private var floatingMiniPlayerConstraints = [NSLayoutConstraint]()
-  private var floatingMiniPlayerIsRegular: Bool?
+  private var floatingMiniPlayerIsTabBarAtTop: Bool?
 
-  /// Before iOS 26 there is no tab accessory. The mini player floats above the tab bar (compact
-  /// width), or at the bottom of the screen when the tab bar is at the top (regular width, iPad).
+  /// Before iOS 26 there is no tab accessory. The mini player floats above the tab bar, or at the
+  /// bottom of the screen when the tab bar is at the top (iPad in regular width; an iPhone in
+  /// landscape can be regular width too, but keeps its tab bar at the bottom).
   /// The selected tab gets extra bottom safe area, so its content can scroll above the player.
   private func layoutFloatingMiniPlayer() {
     guard let container = miniPlayer?.glassContainer, container.superview == view else { return }
-    let isRegular = traitCollection.horizontalSizeClass == .regular
-    let height: CGFloat = isRegular ? 60.0 : 56.0
+    let isTabBarAtTop = traitCollection.horizontalSizeClass == .regular &&
+      traitCollection.userInterfaceIdiom == .pad
+    let height: CGFloat = isTabBarAtTop ? 60.0 : 56.0
     let margin = Self.floatingMiniPlayerMargin
 
-    if floatingMiniPlayerIsRegular != isRegular {
-      floatingMiniPlayerIsRegular = isRegular
+    if floatingMiniPlayerIsTabBarAtTop != isTabBarAtTop {
+      floatingMiniPlayerIsTabBarAtTop = isTabBarAtTop
       NSLayoutConstraint.deactivate(floatingMiniPlayerConstraints)
       var constraints = [container.heightAnchor.constraint(equalToConstant: height)]
-      if isRegular {
+      if isTabBarAtTop {
         let width = container.widthAnchor.constraint(equalToConstant: 600)
         width.priority = .defaultHigh
         constraints += [

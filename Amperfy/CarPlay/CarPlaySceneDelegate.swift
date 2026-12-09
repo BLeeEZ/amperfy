@@ -488,8 +488,9 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
       }
     }
 
-    // refresh Home Detail rows
-    if templates.count == 2,
+    // refresh Home Detail rows (before iOS 26 updateImage() above already did it)
+    if #available(iOS 26.0, *),
+       templates.count == 2,
        let tabBarTemplate = templates.first as? CPTabBarTemplate,
        homeTab == tabBarTemplate.selectedTemplate,
        let listTemplate = templates.last as? CPListTemplate,
@@ -1409,6 +1410,7 @@ final class CarPlayImageRowElement {
 }
 
 nonisolated(unsafe) private var carPlayElementsKey: UInt8 = 0
+nonisolated(unsafe) private var allowsMultipleLinesKey: UInt8 = 0
 
 extension CPListImageRowItem {
   static func create(
@@ -1432,7 +1434,55 @@ extension CPListImageRowItem {
       )
     }
     item.carPlayElements = elements
+    if #unavailable(iOS 26.0) {
+      objc_setAssociatedObject(
+        item,
+        &allowsMultipleLinesKey,
+        allowsMultipleLines,
+        .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+      )
+    }
     return item
+  }
+
+  /// The rows to put in a section for this row. From iOS 26 on just this row: it wraps its
+  /// elements onto more lines itself. Before, a row shows at most `CPMaximumNumberOfGridImages`
+  /// images and drops the rest, so a row that allows multiple lines is split into rows of that
+  /// many. Selecting an image in one of them calls this row's handlers with the index in this row,
+  /// and image updates of its elements go to the row that shows them.
+  func displayRows() -> [CPListImageRowItem] {
+    if #available(iOS 26.0, *) { return [self] }
+    let allowsMultipleLines = objc_getAssociatedObject(self, &allowsMultipleLinesKey) as? Bool
+      ?? false
+    let elements = carPlayElements
+    let rowSize = Int(CPMaximumNumberOfGridImages)
+    guard allowsMultipleLines, elements.count > rowSize else { return [self] }
+
+    return stride(from: 0, to: elements.count, by: rowSize).map { start in
+      let slice = Array(elements[start ..< min(start + rowSize, elements.count)])
+      let row = CPListImageRowItem(
+        text: start == 0 ? (text ?? "") : "",
+        images: slice.map(\.image),
+        imageTitles: slice.map { $0.title ?? "" }
+      )
+      row.handler = handler
+      // strong: nothing else keeps this (source) row alive, and it doesn't reference its rows
+      let source = self
+      let selectHandler = listImageRowHandler
+      row.listImageRowHandler = { _, index, completion in
+        guard let selectHandler else { completion(); return }
+        selectHandler(source, start + index, completion)
+      }
+      row.carPlayElements = slice
+      return row
+    }
+  }
+
+  /// Whether this row is `row` itself or one of the rows `row.displayRows()` made.
+  func isDisplayRow(of row: CPListImageRowItem) -> Bool {
+    if self === row { return true }
+    guard let first = carPlayElements.first else { return false }
+    return row.carPlayElements.contains { $0 === first }
   }
 
   /// The elements this row was created with (or last set to), in display order.

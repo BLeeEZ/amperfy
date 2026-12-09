@@ -111,13 +111,14 @@ extension CarPlaySceneDelegate {
       allowsMultipleLines: isDetailTemplate
     )
     // handler CB is called when user pressed the section title
-    row.handler = { [weak self] selectedRow, completion in
-      guard let self else { completion(); return }
+    // weak row: the row owns this handler (pre-iOS 26 rows get replaced, they must not leak)
+    row.handler = { [weak self, weak row] selectedRow, completion in
+      guard let self, let row else { completion(); return }
       if !isDetailTemplate {
         Task { @MainActor in
           let detailSectionRow = createHomeRow(section: section, isDetailTemplate: true)
           let detailListTemplate = CPListTemplate(title: section.title, sections: [
-            CPListSection(items: detailSectionRow != nil ? [detailSectionRow!] : []),
+            CPListSection(items: detailSectionRow?.displayRows() ?? []),
           ])
           let _ = try? await interfaceController?
             .pushTemplate(detailListTemplate, animated: true)
@@ -152,8 +153,11 @@ extension CarPlaySceneDelegate {
               // only in the detail template that shows this row: the user may have navigated away
               if let detailTemplate = interfaceController?.templates
                 .compactMap({ $0 as? CPListTemplate })
-                .first(where: { $0.sections.first?.items.first as? CPListImageRowItem === row }) {
-                detailTemplate.updateSections([CPListSection(items: [newRow])])
+                .first(where: { template in
+                  let firstRow = template.sections.first?.items.first as? CPListImageRowItem
+                  return firstRow?.isDisplayRow(of: row) ?? false
+                }) {
+                detailTemplate.updateSections([CPListSection(items: newRow.displayRows())])
               }
             }
           }
