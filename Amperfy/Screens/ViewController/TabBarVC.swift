@@ -52,7 +52,9 @@ class TabBarVC: UITabBarController {
           .getController(account: self.account)
       )
     }
-    searchTab!.automaticallyActivatesSearch = true
+    if #available(iOS 26.0, *) {
+      searchTab!.automaticallyActivatesSearch = true
+    }
     fixTabs.append(searchTab!)
 
     homeTab = UITab(
@@ -120,13 +122,18 @@ class TabBarVC: UITabBarController {
     miniPlayer!.configureForiOS()
     miniPlayer!.glassContainer.translatesAutoresizingMaskIntoConstraints = false
 
-    let accessory = UITabAccessory(contentView: miniPlayer!.glassContainer)
-    bottomAccessory = accessory
+    if #available(iOS 26.0, *) {
+      let accessory = UITabAccessory(contentView: miniPlayer!.glassContainer)
+      bottomAccessory = accessory
 
-    heightConstraint = miniPlayer!.glassContainer.heightAnchor.constraint(equalToConstant: 48.0)
-    heightConstraint?.isActive = true
-    compactWidthConstraint = miniPlayer!.glassContainer.widthAnchor
-      .constraint(equalTo: miniPlayer!.glassContainer.superview!.widthAnchor)
+      heightConstraint = miniPlayer!.glassContainer.heightAnchor.constraint(equalToConstant: 48.0)
+      heightConstraint?.isActive = true
+      compactWidthConstraint = miniPlayer!.glassContainer.widthAnchor
+        .constraint(equalTo: miniPlayer!.glassContainer.superview!.widthAnchor)
+    } else {
+      // no tab accessory before iOS 26: the mini player floats above the tab bar
+      view.addSubview(miniPlayer!.glassContainer)
+    }
 
     miniPlayer!.tabAccessoryTraitChangeCB = configureTraitChangesForMiniPlayer
     configureTraitChangesForMiniPlayer()
@@ -161,7 +168,11 @@ class TabBarVC: UITabBarController {
 
   func configureTraitChangesForMiniPlayer() {
     guard let miniPlayer else { return }
-    let isInline = miniPlayer.glassContainer.traitCollection.tabAccessoryEnvironment == .inline
+    guard #available(iOS 26.0, *) else {
+      layoutFloatingMiniPlayer()
+      return
+    }
+    let isInline = miniPlayer.isInlineTabAccessory
 
     if traitCollection.horizontalSizeClass == .regular {
       centerConstraint = miniPlayer.glassContainer.safeAreaLayoutGuide.centerXAnchor.constraint(
@@ -200,6 +211,69 @@ class TabBarVC: UITabBarController {
     configureTraitChangesForMiniPlayer()
   }
 
+  // MARK: Floating mini player (iOS 18 - 25)
+
+  private static let floatingMiniPlayerMargin: CGFloat = 8.0
+  private var floatingMiniPlayerConstraints = [NSLayoutConstraint]()
+  private var floatingMiniPlayerIsTabBarAtTop: Bool?
+
+  /// Before iOS 26 there is no tab accessory. The mini player floats above the tab bar, or at the
+  /// bottom of the screen when the tab bar is at the top (iPad in regular width; an iPhone in
+  /// landscape can be regular width too, but keeps its tab bar at the bottom).
+  /// The selected tab gets extra bottom safe area, so its content can scroll above the player.
+  private func layoutFloatingMiniPlayer() {
+    guard let container = miniPlayer?.glassContainer, container.superview == view else { return }
+    let isTabBarAtTop = traitCollection.horizontalSizeClass == .regular &&
+      traitCollection.userInterfaceIdiom == .pad
+    let height: CGFloat = isTabBarAtTop ? 60.0 : 56.0
+    let margin = Self.floatingMiniPlayerMargin
+
+    if floatingMiniPlayerIsTabBarAtTop != isTabBarAtTop {
+      floatingMiniPlayerIsTabBarAtTop = isTabBarAtTop
+      NSLayoutConstraint.deactivate(floatingMiniPlayerConstraints)
+      var constraints = [container.heightAnchor.constraint(equalToConstant: height)]
+      if isTabBarAtTop {
+        let width = container.widthAnchor.constraint(equalToConstant: 600)
+        width.priority = .defaultHigh
+        constraints += [
+          width,
+          container.widthAnchor.constraint(
+            lessThanOrEqualTo: view.safeAreaLayoutGuide.widthAnchor,
+            constant: -4 * margin
+          ),
+          container.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
+          container.bottomAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.bottomAnchor,
+            constant: -margin
+          ),
+        ]
+      } else {
+        constraints += [
+          container.leadingAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.leadingAnchor,
+            constant: margin
+          ),
+          container.trailingAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.trailingAnchor,
+            constant: -margin
+          ),
+          container.bottomAnchor.constraint(equalTo: tabBar.topAnchor, constant: -margin),
+        ]
+      }
+      NSLayoutConstraint.activate(constraints)
+      floatingMiniPlayerConstraints = constraints
+      container.applyCornerRadius(height / 2)
+      miniPlayer?.refreshForTraitChange(horizontalSizeClass: traitCollection.horizontalSizeClass)
+    }
+
+    view.bringSubviewToFront(container)
+    let bottomInset = height + 2 * margin
+    if let selectedViewController,
+       selectedViewController.additionalSafeAreaInsets.bottom != bottomInset {
+      selectedViewController.additionalSafeAreaInsets.bottom = bottomInset
+    }
+  }
+
   override func viewIsAppearing(_ animated: Bool) {
     super.viewIsAppearing(animated)
     refresh()
@@ -218,6 +292,7 @@ class TabBarVC: UITabBarController {
   }
 
   func applyToolbarPlayerCollapseMode() {
+    guard #available(iOS 26.0, *) else { return }
     tabBarMinimizeBehavior = appDelegate.storage.settings.user
       .isToolbarPlayerAutoCollapse ? .onScrollDown : .never
   }

@@ -283,9 +283,7 @@ class MiniPlayerView: UIView {
     config.image = .repeatMenu.withConfiguration(UIImage.SymbolConfiguration(scale: .medium))
     let button = UIButton(configuration: config)
     button.addTarget(self, action: #selector(Self.repeatButtonPushed), for: .touchUpInside)
-    button
-      .cornerConfiguration =
-      .corners(radius: UICornerRadius(floatLiteral: Self.mediumButtonSize / 2))
+    button.applyCornerRadius(Self.mediumButtonSize / 2)
     return button
   }()
 
@@ -300,9 +298,7 @@ class MiniPlayerView: UIView {
     config.image = .shuffle.withConfiguration(UIImage.SymbolConfiguration(scale: .medium))
     let button = UIButton(configuration: config)
     button.addTarget(self, action: #selector(Self.shuffleButtonPushed), for: .touchUpInside)
-    button
-      .cornerConfiguration =
-      .corners(radius: UICornerRadius(floatLiteral: Self.mediumButtonSize / 2))
+    button.applyCornerRadius(Self.mediumButtonSize / 2)
     return button
   }()
 
@@ -552,6 +548,13 @@ class MiniPlayerView: UIView {
 
   public func refreshTrailingButtons() {
     guard let playerHandler else { return }
+    guard #available(iOS 26.0, *) else {
+      // lyrics and queue are shown in the inspector column, which needs macOS 26
+      lyricsButton.isHidden = true
+      playlistButton.isHidden = true
+      trailingButtonsViewWidthConstraint?.constant = 60
+      return
+    }
     if playerHandler.isLyricsButtonAllowedToDisplay {
       lyricsButton.isHidden = false
       trailingButtonsViewWidthConstraint?.constant = 140
@@ -591,19 +594,27 @@ class MiniPlayerView: UIView {
       }
     )
 
-    registerForTraitChanges([UITraitTabAccessoryEnvironment.self]) { (
-      self: Self,
-      previousTraitCollection: UITraitCollection
-    ) in
-      self.refreshForTabAccessoryTraitChange()
-      self.tabAccessoryTraitChangeCB?()
+    if #available(iOS 26.0, *) {
+      registerForTraitChanges([UITraitTabAccessoryEnvironment.self]) { (
+        self: Self,
+        previousTraitCollection: UITraitCollection
+      ) in
+        self.refreshForTabAccessoryTraitChange()
+        self.tabAccessoryTraitChangeCB?()
+      }
     }
   }
 
   public var tabAccessoryTraitChangeCB: VoidFunctionCallback?
 
+  /// The mini player is shown inline in the minimized tab bar (iOS 26 tab accessory only).
+  var isInlineTabAccessory: Bool {
+    guard #available(iOS 26.0, *) else { return false }
+    return traitCollection.tabAccessoryEnvironment == .inline
+  }
+
   private func refreshForTabAccessoryTraitChange() {
-    let isInline = traitCollection.tabAccessoryEnvironment == .inline
+    let isInline = isInlineTabAccessory
     playButtonTrailingConstraint?.isActive = false
     if isInline {
       nextButton.isHidden = true
@@ -914,9 +925,7 @@ class MiniPlayerView: UIView {
 
   public lazy var glassContainer: UIVisualEffectView = {
     let container = UIVisualEffectView()
-    let glassEffect = UIGlassEffect(style: .regular)
-    glassEffect.isInteractive = false
-    container.effect = glassEffect
+    container.applyGlassOrBlur()
     container.contentView.addSubview(self)
 
     container.translatesAutoresizingMaskIntoConstraints = false

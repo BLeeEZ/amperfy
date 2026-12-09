@@ -126,6 +126,15 @@ public struct AmperfyImage: Sendable {
     self.assetName = assetName
   }
 
+  /// SF Symbol that exists only from iOS 26 (SF Symbols 7) on, with an older one before.
+  private init(sinceiOS26 newSystemName: String, before oldSystemName: String) {
+    if #available(iOS 26.0, *) {
+      self.init(newSystemName)
+    } else {
+      self.init(oldSystemName)
+    }
+  }
+
   // MARK: use Image(: bundle: ) for the following images because these are in the asset catalog
 
   public static let albumNewest = Self(assetName: "album_newest")
@@ -191,7 +200,10 @@ public struct AmperfyImage: Sendable {
   public static let lyrics = Self("quote.bubble")
   public static let miniPlayer = Self("play.rectangle.on.rectangle")
   public static let minus = Self("minus")
-  public static let musicLibrary = Self("music.note.square.stack.fill")
+  public static let musicLibrary = Self(
+    sinceiOS26: "music.note.square.stack.fill",
+    before: "music.note.house"
+  )
   public static let musicalNotes = Self("music.note")
   public static let offlineMode = Self("network.slash")
   public static let onlineMode = Self("network")
@@ -217,7 +229,7 @@ public struct AmperfyImage: Sendable {
   public static let refresh = Self("arrow.triangle.2.circlepath")
   public static let repeatAll = Self("repeat")
   public static let repeatMenu = Self("repeat")
-  public static let repeatOff = Self("repeat.badge.xmark")
+  public static let repeatOff = Self(sinceiOS26: "repeat.badge.xmark", before: "repeat")
   public static let repeatOne = Self("repeat.1")
   public static let resize = Self("arrow.down.left.and.arrow.up.right")
   public static let search = Self("magnifyingglass")

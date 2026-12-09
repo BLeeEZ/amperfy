@@ -421,7 +421,13 @@ class PlayerUIHandler: NSObject {
     liveLabel: UILabel
   ) {
     timeSlider.preferredBehavioralStyle = .pad
-    timeSlider.sliderStyle = .thumbless
+    if #available(iOS 26.0, *) {
+      timeSlider.sliderStyle = .thumbless
+    } else if style == .miniPlayeriOS, timeSlider.currentThumbImage?.size != .zero {
+      // no thumbless style before iOS 26: hide the thumb of the (not draggable) iOS mini player
+      // with an empty image. Other sliders keep their thumb, it is needed to seek.
+      timeSlider.setThumbImage(UIImage(), for: .normal)
+    }
     if let currentlyPlaying = player.currentlyPlaying {
       let supportTimeInteraction = !currentlyPlaying.isRadio
       timeSlider.isEnabled = supportTimeInteraction && (style != .miniPlayeriOS)

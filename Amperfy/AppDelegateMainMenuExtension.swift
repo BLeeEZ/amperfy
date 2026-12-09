@@ -24,6 +24,11 @@ import AmperfyKit
 
 extension AppDelegate {
   func configureMainMenu() {
+    guard #available(iOS 26.0, *) else {
+      // Before iOS 26 the main menu is built by `buildMenu(with:)` below
+      rebuildMainMenu()
+      return
+    }
     let config = UIMainMenuSystem.Configuration()
     config.newScenePreference = .removed
     config.documentPreference = .removed
@@ -42,6 +47,19 @@ extension AppDelegate {
 
   public func rebuildMainMenu() {
     UIMenuSystem.main.setNeedsRebuild()
+  }
+
+  // Before iOS 26 there is no UIMainMenuSystem configuration: build the menu the classic way and
+  // remove the menus the configuration above marks as removed.
+  override func buildMenu(with builder: any UIMenuBuilder) {
+    super.buildMenu(with: builder)
+    if #available(iOS 26.0, *) { return }
+    guard builder.system == .main else { return }
+    builder.remove(menu: .newScene)
+    builder.remove(menu: .document)
+    builder.remove(menu: .print)
+    builder.remove(menu: .format)
+    buildMainMenu(with: builder)
   }
 
   private func buildMainMenu(with builder: any UIMenuBuilder) {

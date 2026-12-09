@@ -121,13 +121,13 @@ class QueueVC: UIViewController {
       contextNextQueueSectionHeader = sectionView
     }
 
-    if #available(macCatalyst 27.0, *) {
+    if #available(macCatalyst 27.0, iOS 26.0, *) {
       // Empty navigation bar that looks like the section headers: no system edge effect and a
       // transparent navigation bar. Its background is drawn by a fake navigation bar instead.
       self.tableView!.topEdgeEffect.isHidden = true
       navigationItem.configureTransparentAppearance()
       addFakeNavigationBar()
-    } else {
+    } else if #available(iOS 26.0, *) {
       // hard top border -> other glass effect is to big and covers top sidebar elements
       self.tableView!.topEdgeEffect.style = .hard
       navigationController?.navigationBar.isTranslucent = false

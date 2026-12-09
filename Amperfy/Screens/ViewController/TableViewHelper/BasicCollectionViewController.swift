@@ -95,7 +95,11 @@ class BasicCollectionViewController: UICollectionViewController {
     navigationItem.searchController = searchController
     navigationItem.hidesSearchBarWhenScrolling = true
     #if targetEnvironment(macCatalyst)
-      navigationItem.preferredSearchBarPlacement = .integrated
+      if #available(macCatalyst 26.0, *) {
+        navigationItem.preferredSearchBarPlacement = .integrated
+      } else {
+        navigationItem.preferredSearchBarPlacement = .inline
+      }
     #else
       navigationItem.preferredSearchBarPlacement = .automatic
     #endif

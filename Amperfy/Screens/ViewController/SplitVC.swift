@@ -69,7 +69,6 @@ class SplitVC: UISplitViewController {
     miniPlayer!.configureForMac()
     guard let miniPlayer else { return }
 
-    let inspectorWidth = viewController(for: .inspector)?.view.bounds.width ?? 0.0
     displayOrHideInspector()
 
     view.addSubview(miniPlayer.glassContainer)
@@ -85,7 +84,7 @@ class SplitVC: UISplitViewController {
     )
     miniPlayerTrailingConstraint = miniPlayer.glassContainer.trailingAnchor.constraint(
       equalTo: view.safeAreaLayoutGuide.trailingAnchor,
-      constant: -inspectorWidth - 20
+      constant: -currentInspectorWidth - 20
     )
     miniPlayerBottomConstraint = view.safeAreaLayoutGuide.bottomAnchor.constraint(
       equalTo: miniPlayer.glassContainer.bottomAnchor,
@@ -105,10 +104,8 @@ class SplitVC: UISplitViewController {
   override func viewWillLayoutSubviews() {
     super.viewWillLayoutSubviews()
 
-    let inspectorWidth = viewController(for: .inspector)?.view.bounds.width ?? 0.0
-
     miniPlayerLeadingConstraint?.constant = (isSidebarVisible ? primaryColumnWidth : -0) + 40
-    miniPlayerTrailingConstraint?.constant = -inspectorWidth - 40
+    miniPlayerTrailingConstraint?.constant = -currentInspectorWidth - 40
   }
 
   override func viewIsAppearing(_ animated: Bool) {
@@ -117,13 +114,22 @@ class SplitVC: UISplitViewController {
     // set min and max sidebar width
     minimumPrimaryColumnWidth = Self.sidebarWidth
     maximumPrimaryColumnWidth = Self.sidebarWidth
-    minimumInspectorColumnWidth = Self.sidebarWidth
-    maximumInspectorColumnWidth = Self.sidebarWidth
+    if #available(iOS 26.0, *) {
+      minimumInspectorColumnWidth = Self.sidebarWidth
+      maximumInspectorColumnWidth = Self.sidebarWidth
+    }
     welcomePopupPresenter.displayInfoPopupsIfNeeded()
     miniPlayer?.refreshPlayer()
   }
 
+  /// Width of the inspector column (queue or lyrics). There is none before iOS 26 / macOS 26.
+  private var currentInspectorWidth: CGFloat {
+    guard #available(iOS 26.0, *) else { return 0.0 }
+    return viewController(for: .inspector)?.view.bounds.width ?? 0.0
+  }
+
   func displayOrHideInspector() {
+    guard #available(iOS 26.0, *) else { return }
     if appDelegate.storage.settings.user.isPlayerLyricsDisplayed {
       let lyricsVC = LyricsVC()
       setViewController(lyricsVC, for: .inspector)

@@ -48,14 +48,14 @@ extension CarPlaySceneDelegate {
   }
 
   func createCachedLibraryNavigationTypeSection() -> CPListSection {
-    var libDisplayItems = [CPListImageRowItemRowElement]()
+    var libDisplayItems = [CarPlayImageRowElement]()
     for libDisplayType in appDelegate.storage.settings.accounts.getSetting(activeAccountInfo).read
       .libraryDisplaySettings.inUse {
       guard libDisplayType.isVisibleInCachedCarPlay else { continue }
       let element = createLibraryTypeImageRowElement(type: libDisplayType)
       libDisplayItems.append(element)
     }
-    let libDisplayRow = CPListImageRowItem(
+    let libDisplayRow = CPListImageRowItem.create(
       text: nil,
       elements: libDisplayItems,
       allowsMultipleLines: true
@@ -101,7 +101,7 @@ extension CarPlaySceneDelegate {
       completion()
     }
     let libDisplaySection = CPListSection(
-      items: [libDisplayRow],
+      items: libDisplayRow.displayRows(),
       header: "Cached Library",
       sectionIndexTitle: nil
     )
@@ -109,8 +109,8 @@ extension CarPlaySceneDelegate {
   }
 
   func createPlayRandomCachedSection() -> CPListSection {
-    var playRandomItems = [CPListImageRowItemRowElement]()
-    let playRandomAlbumsItem = CPListImageRowItemRowElement(
+    var playRandomItems = [CarPlayImageRowElement]()
+    let playRandomAlbumsItem = CarPlayImageRowElement(
       image: UIImage.createArtwork(
         with: UIImage.album,
         iconSizeType: .small,
@@ -121,7 +121,7 @@ extension CarPlaySceneDelegate {
       title: Self.playRandomAlbumsTitle, subtitle: nil
     )
     playRandomItems.append(playRandomAlbumsItem)
-    let playRandomSongsItem = CPListImageRowItemRowElement(
+    let playRandomSongsItem = CarPlayImageRowElement(
       image: UIImage.createArtwork(
         with: UIImage.musicalNotes,
         iconSizeType: .small,
@@ -133,7 +133,7 @@ extension CarPlaySceneDelegate {
     )
     playRandomItems.append(playRandomSongsItem)
 
-    let playRandomRow = CPListImageRowItem(
+    let playRandomRow = CPListImageRowItem.create(
       text: nil,
       elements: playRandomItems,
       allowsMultipleLines: false
