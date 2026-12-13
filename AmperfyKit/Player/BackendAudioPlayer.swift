@@ -114,6 +114,8 @@ class BackendAudioPlayer: NSObject {
   private var timerElapsedTimeInterval: Timer?
   private var timerLyricsTimeInterval: Timer?
   private var volumePlayer: Float = 1.0
+  private var lastElapsedForWatchdog: Double = -1
+  private var stallSecondsForWatchdog: Int = 0
 
   private var player: AudioStreamingPlayer?
   private var equalizer: AVAudioUnitEQ?
@@ -255,6 +257,7 @@ class BackendAudioPlayer: NSObject {
     ) { [weak self] timer in
       Task { @MainActor in
         guard let self = self else { return }
+        self.watchdogRecoverStalledPlayback()
         self.checkForPreloadNextPlayerItem()
         self.responder?.didElapsedTimeChange()
       }
@@ -274,6 +277,33 @@ class BackendAudioPlayer: NSObject {
   private func stopTimers() {
     timerElapsedTimeInterval?.invalidate()
     timerLyricsTimeInterval?.invalidate()
+  }
+
+  /// AirPlay/HomePod cutout recovery: if we believe we are playing but the
+  /// engine position has not advanced for several seconds (buffer underrun,
+  /// route/interruption left the engine paused), resume the engine instead
+  /// of sitting silent. User pause sets isPlaying=false, so this never
+  /// fights an explicit pause.
+  private func watchdogRecoverStalledPlayback() {
+    guard isPlaying, currentPlayUrl != "" else {
+      stallSecondsForWatchdog = 0
+      lastElapsedForWatchdog = -1
+      return
+    }
+    let now = elapsedTime
+    if lastElapsedForWatchdog >= 0, abs(now - lastElapsedForWatchdog) < 0.05 {
+      stallSecondsForWatchdog += 1
+    } else {
+      stallSecondsForWatchdog = 0
+    }
+    lastElapsedForWatchdog = now
+    guard stallSecondsForWatchdog >= 4 else { return }
+    stallSecondsForWatchdog = 0
+    let state = player?.getState()
+    os_log(.default, "Watchdog: elapsed stalled at %{public}f state=%{public}@, resuming", now, String(describing: state))
+    try? AVAudioSession.sharedInstance().setActive(true)
+    player?.resume()
+    player?.rate = Float(userDefinedPlaybackRate.asDouble)
   }
 
   private func checkForPreloadNextPlayerItem() {

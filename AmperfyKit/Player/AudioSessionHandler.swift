@@ -137,8 +137,16 @@ public class AudioSessionHandler {
 
   func configureBackgroundPlayback() {
     do {
-      try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
-      try AVAudioSession.sharedInstance().setActive(true)
+      let session = AVAudioSession.sharedInstance()
+      try session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
+      // Match AudioStreaming's fixed 44.1kHz engine format and give AirPlay
+      // a large IO buffer: the default ~5ms buffer / 48kHz route resampling
+      // drifts against the manual-rendering engine and audio dies tens of
+      // seconds into HomePod playback.
+      try? session.setPreferredSampleRate(44100)
+      try? session.setPreferredIOBufferDuration(0.5)
+      try session.setActive(true)
+      os_log(.default, "Audio Session: sampleRate=%{public}f ioBuffer=%{public}f outputs=%{public}@", session.sampleRate, session.ioBufferDuration, session.currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ","))
     } catch {
       eventLogger?.report(topic: "Audio Session", error: error)
     }
