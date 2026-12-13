@@ -21,6 +21,7 @@
 
 import AmperfyKit
 import MediaPlayer
+import AVKit
 import UIKit
 
 // MARK: - PlayerUIStyle
@@ -370,8 +371,8 @@ class PlayerUIHandler: NSObject {
       }
     #else
       let rect = CGRect(x: -100, y: 0, width: 0, height: 0)
-      let airplayVolume = MPVolumeView(frame: rect)
-      airplayVolume.showsVolumeSlider = false
+      let airplayVolume = AVRoutePickerView(frame: rect)
+      airplayVolume.prioritizesVideoDevices = false
       rootView.addSubview(airplayVolume)
       for view: UIView in airplayVolume.subviews {
         if let button = view as? UIButton {

@@ -122,9 +122,23 @@ public class AmperKit {
     playerAudioSessionHandler = AudioSessionHandler()
     let backendAudioPlayer = BackendAudioPlayer(
       createAudioStreamingPlayerCB: {
-        AudioStreamingPlayer(clientCertificateProvider: { _ in
-          ClientCertificateManager.shared.activeStreamingCredential()
-        })
+        AudioStreamingPlayer(
+          // AirPlay/HomePod has multi-second latency and the default 10s
+          // decompressed ring buffer underruns ~40s into a track once the
+          // initial network burst is consumed. Buffer a full minute and
+          // require more audio before resuming after an underrun.
+          configuration: AudioPlayerConfiguration(
+            flushQueueOnSeek: false,
+            bufferSizeInSeconds: 60,
+            secondsRequiredToStartPlaying: 2,
+            gracePeriodAfterSeekInSeconds: 1,
+            secondsRequiredToStartPlayingAfterBufferUnderrun: 10,
+            enableLogs: false
+          ),
+          clientCertificateProvider: { _ in
+            ClientCertificateManager.shared.activeStreamingCredential()
+          }
+        )
       },
       audioSessionHandler: playerAudioSessionHandler!,
       eventLogger: eventLogger,

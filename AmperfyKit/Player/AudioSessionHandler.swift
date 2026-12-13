@@ -20,6 +20,7 @@
 //
 
 import Foundation
+import AVFoundation
 import MediaPlayer
 import os.log
 
@@ -27,6 +28,8 @@ import os.log
 public class AudioSessionHandler {
   var musicPlayer: AudioPlayer?
   var eventLogger: EventLogger?
+  private var wasPlayingBeforeInterruption = false
+  private var routeRestartTask: Task<Void, Never>?
 
   func configureObserverForAudioSessionInterruption() {
     NotificationCenter.default.addObserver(
@@ -57,22 +60,36 @@ public class AudioSessionHandler {
     case AVAudioSession.InterruptionType.began:
       // Audio has stopped, already inactive
       // Change state of UI, etc., to reflect non-playing state
-      os_log(.info, "Audio Session: Audio interruption began")
-      musicPlayer?.pause()
+      let outs = AVAudioSession.sharedInstance().currentRoute.outputs
+      wasPlayingBeforeInterruption = musicPlayer?.isPlaying ?? false
+      os_log(.default, "Audio Session: interruption began wasPlaying=%{public}@ outputs=%{public}@", wasPlayingBeforeInterruption.description, outs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ","))
+      // Never pause here: during HomePod transfer the interruption can fire
+      // before the route switches to AirPlay, and pausing (nowPlaying=.paused)
+      // makes HomePod reject intermittently. System already silenced audio;
+      // keep player/nowPlaying in playing state and resume on ended.
     case AVAudioSession.InterruptionType.ended:
       // Make session active
       // Update user interface
       // AVAudioSessionInterruptionOptionShouldResume option
       os_log(.info, "Audio Session: Audio interruption ended")
+      if notification.userInfo?[AVAudioSessionInterruptionOptionKey] == nil,
+         wasPlayingBeforeInterruption,
+         AVAudioSession.sharedInstance().currentRoute.outputs.contains(where: { $0.portType == .airPlay }) {
+        musicPlayer?.play()
+        wasPlayingBeforeInterruption = false
+      }
       if let interruptionOptionRaw: NSNumber = notification
         .userInfo?[AVAudioSessionInterruptionOptionKey] as? NSNumber {
         let interruptionOption = AVAudioSession
           .InterruptionOptions(rawValue: interruptionOptionRaw.uintValue)
-        if interruptionOption == AVAudioSession.InterruptionOptions.shouldResume {
-          // Here you should continue playback
-          os_log(.info, "Audio Session: Audio interruption ended -> Resume playing")
+        let outs = AVAudioSession.sharedInstance().currentRoute.outputs
+        let onAirPlay = outs.contains(where: { $0.portType == .airPlay })
+        os_log(.default, "Audio Session: interruption ended shouldResume=%{public}@ wasPlaying=%{public}@ airPlay=%{public}@ outputs=%{public}@", (interruptionOption == .shouldResume).description, wasPlayingBeforeInterruption.description, onAirPlay.description, outs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ","))
+        if interruptionOption == AVAudioSession.InterruptionOptions.shouldResume
+          || (wasPlayingBeforeInterruption && onAirPlay) {
           musicPlayer?.play()
         }
+        wasPlayingBeforeInterruption = false
       }
     default: break
     }
@@ -87,6 +104,17 @@ public class AudioSessionHandler {
       return
     }
 
+    let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+    os_log(.default, "Audio Session: route reason=%{public}d outputs=%{public}@", reason.rawValue, outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ","))
+    // Do not pause/re-activate during AirPlay/HomePod transfer: system owns
+    // route switch. But once the AirPlay route has settled, restart the
+    // output hardware on it (see BackendAudioPlayer.restartOutputAfterRouteChange):
+    // transferred-but-silent is the manual-rendering output unit still bound
+    // to the pre-transfer route. Delayed + re-checked so the handshake and
+    // trigger are never disturbed.
+    if outputs.contains(where: { $0.portType == .airPlay }), musicPlayer?.isPlaying == true {
+      // scheduleOutputRestartAfterRouteSettles() disabled: broke playback
+    }
     switch reason {
     case .newDeviceAvailable:
       let session = AVAudioSession.sharedInstance()
@@ -116,12 +144,31 @@ public class AudioSessionHandler {
     }
   }
 
+  private func scheduleOutputRestartAfterRouteSettles() {
+    routeRestartTask?.cancel()
+    routeRestartTask = Task { @MainActor in
+      try? await Task.sleep(nanoseconds: 2_500_000_000)
+      guard !Task.isCancelled else { return }
+      let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+      guard outputs.contains(where: { $0.portType == .airPlay }),
+            self.musicPlayer?.isPlaying == true else {
+        os_log(.default, "Audio Session: output restart skipped, route/play state changed")
+        return
+      }
+      os_log(.default, "Audio Session: restarting output on settled AirPlay route")
+      self.musicPlayer?.restartOutputAfterRouteChange()
+    }
+  }
+
   func configureBackgroundPlayback() {
     do {
-      try AVAudioSession.sharedInstance().setCategory(AVAudioSession.Category.playback)
-      try AVAudioSession.sharedInstance().setActive(true)
+      let session = AVAudioSession.sharedInstance()
+      try session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
+      try session.setActive(true)
+      os_log(.default, "Audio Session: sampleRate=%{public}f ioBuffer=%{public}f outputs=%{public}@", session.sampleRate, session.ioBufferDuration, session.currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ","))
     } catch {
       eventLogger?.report(topic: "Audio Session", error: error)
     }
   }
 }
+

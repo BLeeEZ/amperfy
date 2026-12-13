@@ -114,6 +114,8 @@ class BackendAudioPlayer: NSObject {
   private var timerElapsedTimeInterval: Timer?
   private var timerLyricsTimeInterval: Timer?
   private var volumePlayer: Float = 1.0
+  private var lastElapsedForWatchdog: Double = -1
+  private var stallSecondsForWatchdog: Int = 0
 
   private var player: AudioStreamingPlayer?
   private var equalizer: AVAudioUnitEQ?
@@ -255,6 +257,7 @@ class BackendAudioPlayer: NSObject {
     ) { [weak self] timer in
       Task { @MainActor in
         guard let self = self else { return }
+        self.watchdogRecoverStalledPlayback()
         self.checkForPreloadNextPlayerItem()
         self.responder?.didElapsedTimeChange()
       }
@@ -274,6 +277,65 @@ class BackendAudioPlayer: NSObject {
   private func stopTimers() {
     timerElapsedTimeInterval?.invalidate()
     timerLyricsTimeInterval?.invalidate()
+  }
+
+  /// AirPlay/HomePod cutout recovery: if we believe we are playing but the
+  /// engine position has not advanced for several seconds (buffer underrun,
+  /// route/interruption left the engine paused), resume the engine instead
+  /// of sitting silent. User pause sets isPlaying=false, so this never
+  /// fights an explicit pause.
+  private func watchdogRecoverStalledPlayback() {
+    return // disabled: pause/resume loop broke all playback
+    guard isPlaying, currentPlayUrl != "" else {
+      stallSecondsForWatchdog = 0
+      lastElapsedForWatchdog = -1
+      return
+    }
+    let now = elapsedTime
+    if lastElapsedForWatchdog >= 0, abs(now - lastElapsedForWatchdog) < 0.05 {
+      stallSecondsForWatchdog += 1
+    } else {
+      stallSecondsForWatchdog = 0
+    }
+    lastElapsedForWatchdog = now
+    guard stallSecondsForWatchdog >= 4 else { return }
+    stallSecondsForWatchdog = 0
+    let state = player?.getState()
+    os_log(.default, "Watchdog: elapsed stalled at %{public}f state=%{public}@, restarting output", now, String(describing: state))
+    restartOutputAfterRouteChange()
+  }
+
+  /// Restart the AudioStreaming output hardware without touching play state.
+  ///
+  /// AudioStreaming renders manually into a RemoteIO output unit, and its
+  /// `resume()` is a no-op unless the player is paused. After a HomePod
+  /// transfer the route (and sample rate) changes underneath that output
+  /// unit while the interruption handler deliberately never pauses (pausing
+  /// during the handshake makes HomePod reject the transfer), so nothing
+  /// ever restarts the hardware on the new route: playback position
+  /// advances but no audio reaches the HomePod. A backend-level
+  /// pause/resume cycle re-allocates render resources and restarts the
+  /// output unit on the current route. `isPlaying`/nowPlaying are left
+  /// untouched so the system does not see a pause.
+  func restartOutputAfterRouteChange() {
+    guard isPlaying, currentPlayUrl != "" else { return }
+    let session = AVAudioSession.sharedInstance()
+    os_log(
+      .default,
+      "Output restart: state=%{public}@ engineRunning=%{public}@ sampleRate=%{public}f outputs=%{public}@",
+      String(describing: player?.getState()),
+      (player?.isEngineRunning ?? false).description,
+      session.sampleRate,
+      session.currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
+    )
+    player?.pause()
+    Task { @MainActor in
+      try? await Task.sleep(nanoseconds: 400_000_000)
+      guard self.isPlaying else { return }
+      self.player?.resume()
+      self.player?.rate = Float(self.userDefinedPlaybackRate.asDouble)
+      os_log(.default, "Output restart: resumed state=%{public}@", String(describing: self.player?.getState()))
+    }
   }
 
   private func checkForPreloadNextPlayerItem() {
