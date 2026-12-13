@@ -29,6 +29,7 @@ public class AudioSessionHandler {
   var musicPlayer: AudioPlayer?
   var eventLogger: EventLogger?
   private var wasPlayingBeforeInterruption = false
+  private var routeRestartTask: Task<Void, Never>?
 
   func configureObserverForAudioSessionInterruption() {
     NotificationCenter.default.addObserver(
@@ -105,7 +106,15 @@ public class AudioSessionHandler {
 
     let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
     os_log(.default, "Audio Session: route reason=%{public}d outputs=%{public}@", reason.rawValue, outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ","))
-    // Do not pause/re-activate during AirPlay/HomePod transfer: system owns route switch.
+    // Do not pause/re-activate during AirPlay/HomePod transfer: system owns
+    // route switch. But once the AirPlay route has settled, restart the
+    // output hardware on it (see BackendAudioPlayer.restartOutputAfterRouteChange):
+    // transferred-but-silent is the manual-rendering output unit still bound
+    // to the pre-transfer route. Delayed + re-checked so the handshake and
+    // trigger are never disturbed.
+    if outputs.contains(where: { $0.portType == .airPlay }), musicPlayer?.isPlaying == true {
+      // scheduleOutputRestartAfterRouteSettles() disabled: broke playback
+    }
     switch reason {
     case .newDeviceAvailable:
       let session = AVAudioSession.sharedInstance()
@@ -135,16 +144,26 @@ public class AudioSessionHandler {
     }
   }
 
+  private func scheduleOutputRestartAfterRouteSettles() {
+    routeRestartTask?.cancel()
+    routeRestartTask = Task { @MainActor in
+      try? await Task.sleep(nanoseconds: 2_500_000_000)
+      guard !Task.isCancelled else { return }
+      let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+      guard outputs.contains(where: { $0.portType == .airPlay }),
+            self.musicPlayer?.isPlaying == true else {
+        os_log(.default, "Audio Session: output restart skipped, route/play state changed")
+        return
+      }
+      os_log(.default, "Audio Session: restarting output on settled AirPlay route")
+      self.musicPlayer?.restartOutputAfterRouteChange()
+    }
+  }
+
   func configureBackgroundPlayback() {
     do {
       let session = AVAudioSession.sharedInstance()
       try session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
-      // Match AudioStreaming's fixed 44.1kHz engine format and give AirPlay
-      // a large IO buffer: the default ~5ms buffer / 48kHz route resampling
-      // drifts against the manual-rendering engine and audio dies tens of
-      // seconds into HomePod playback.
-      try? session.setPreferredSampleRate(44100)
-      try? session.setPreferredIOBufferDuration(0.5)
       try session.setActive(true)
       os_log(.default, "Audio Session: sampleRate=%{public}f ioBuffer=%{public}f outputs=%{public}@", session.sampleRate, session.ioBufferDuration, session.currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ","))
     } catch {

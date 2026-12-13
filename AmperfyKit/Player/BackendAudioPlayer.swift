@@ -285,6 +285,7 @@ class BackendAudioPlayer: NSObject {
   /// of sitting silent. User pause sets isPlaying=false, so this never
   /// fights an explicit pause.
   private func watchdogRecoverStalledPlayback() {
+    return // disabled: pause/resume loop broke all playback
     guard isPlaying, currentPlayUrl != "" else {
       stallSecondsForWatchdog = 0
       lastElapsedForWatchdog = -1
@@ -300,10 +301,41 @@ class BackendAudioPlayer: NSObject {
     guard stallSecondsForWatchdog >= 4 else { return }
     stallSecondsForWatchdog = 0
     let state = player?.getState()
-    os_log(.default, "Watchdog: elapsed stalled at %{public}f state=%{public}@, resuming", now, String(describing: state))
-    try? AVAudioSession.sharedInstance().setActive(true)
-    player?.resume()
-    player?.rate = Float(userDefinedPlaybackRate.asDouble)
+    os_log(.default, "Watchdog: elapsed stalled at %{public}f state=%{public}@, restarting output", now, String(describing: state))
+    restartOutputAfterRouteChange()
+  }
+
+  /// Restart the AudioStreaming output hardware without touching play state.
+  ///
+  /// AudioStreaming renders manually into a RemoteIO output unit, and its
+  /// `resume()` is a no-op unless the player is paused. After a HomePod
+  /// transfer the route (and sample rate) changes underneath that output
+  /// unit while the interruption handler deliberately never pauses (pausing
+  /// during the handshake makes HomePod reject the transfer), so nothing
+  /// ever restarts the hardware on the new route: playback position
+  /// advances but no audio reaches the HomePod. A backend-level
+  /// pause/resume cycle re-allocates render resources and restarts the
+  /// output unit on the current route. `isPlaying`/nowPlaying are left
+  /// untouched so the system does not see a pause.
+  func restartOutputAfterRouteChange() {
+    guard isPlaying, currentPlayUrl != "" else { return }
+    let session = AVAudioSession.sharedInstance()
+    os_log(
+      .default,
+      "Output restart: state=%{public}@ engineRunning=%{public}@ sampleRate=%{public}f outputs=%{public}@",
+      String(describing: player?.getState()),
+      (player?.isEngineRunning ?? false).description,
+      session.sampleRate,
+      session.currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
+    )
+    player?.pause()
+    Task { @MainActor in
+      try? await Task.sleep(nanoseconds: 400_000_000)
+      guard self.isPlaying else { return }
+      self.player?.resume()
+      self.player?.rate = Float(self.userDefinedPlaybackRate.asDouble)
+      os_log(.default, "Output restart: resumed state=%{public}@", String(describing: self.player?.getState()))
+    }
   }
 
   private func checkForPreloadNextPlayerItem() {

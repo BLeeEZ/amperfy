@@ -247,6 +247,9 @@ public class AudioPlayer: NSObject, BackendAudioPlayerNotifiable {
   }
 
   var isPlaying: Bool { backendAudioPlayer.isPlaying }
+  func restartOutputAfterRouteChange() {
+    backendAudioPlayer.restartOutputAfterRouteChange()
+  }
   func pause() {
     if let currentlyPlaying = currentlyPlaying,
        currentlyPlaying.isRadio {
