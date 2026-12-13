@@ -20,6 +20,7 @@
 //
 
 import Foundation
+import AVFoundation
 import MediaPlayer
 import os.log
 
@@ -27,6 +28,7 @@ import os.log
 public class AudioSessionHandler {
   var musicPlayer: AudioPlayer?
   var eventLogger: EventLogger?
+  private var wasPlayingBeforeInterruption = false
 
   func configureObserverForAudioSessionInterruption() {
     NotificationCenter.default.addObserver(
@@ -57,22 +59,36 @@ public class AudioSessionHandler {
     case AVAudioSession.InterruptionType.began:
       // Audio has stopped, already inactive
       // Change state of UI, etc., to reflect non-playing state
-      os_log(.info, "Audio Session: Audio interruption began")
-      musicPlayer?.pause()
+      let outs = AVAudioSession.sharedInstance().currentRoute.outputs
+      wasPlayingBeforeInterruption = musicPlayer?.isPlaying ?? false
+      os_log(.default, "Audio Session: interruption began wasPlaying=%{public}@ outputs=%{public}@", wasPlayingBeforeInterruption.description, outs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ","))
+      // Never pause here: during HomePod transfer the interruption can fire
+      // before the route switches to AirPlay, and pausing (nowPlaying=.paused)
+      // makes HomePod reject intermittently. System already silenced audio;
+      // keep player/nowPlaying in playing state and resume on ended.
     case AVAudioSession.InterruptionType.ended:
       // Make session active
       // Update user interface
       // AVAudioSessionInterruptionOptionShouldResume option
       os_log(.info, "Audio Session: Audio interruption ended")
+      if notification.userInfo?[AVAudioSessionInterruptionOptionKey] == nil,
+         wasPlayingBeforeInterruption,
+         AVAudioSession.sharedInstance().currentRoute.outputs.contains(where: { $0.portType == .airPlay }) {
+        musicPlayer?.play()
+        wasPlayingBeforeInterruption = false
+      }
       if let interruptionOptionRaw: NSNumber = notification
         .userInfo?[AVAudioSessionInterruptionOptionKey] as? NSNumber {
         let interruptionOption = AVAudioSession
           .InterruptionOptions(rawValue: interruptionOptionRaw.uintValue)
-        if interruptionOption == AVAudioSession.InterruptionOptions.shouldResume {
-          // Here you should continue playback
-          os_log(.info, "Audio Session: Audio interruption ended -> Resume playing")
+        let outs = AVAudioSession.sharedInstance().currentRoute.outputs
+        let onAirPlay = outs.contains(where: { $0.portType == .airPlay })
+        os_log(.default, "Audio Session: interruption ended shouldResume=%{public}@ wasPlaying=%{public}@ airPlay=%{public}@ outputs=%{public}@", (interruptionOption == .shouldResume).description, wasPlayingBeforeInterruption.description, onAirPlay.description, outs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ","))
+        if interruptionOption == AVAudioSession.InterruptionOptions.shouldResume
+          || (wasPlayingBeforeInterruption && onAirPlay) {
           musicPlayer?.play()
         }
+        wasPlayingBeforeInterruption = false
       }
     default: break
     }
@@ -87,6 +103,9 @@ public class AudioSessionHandler {
       return
     }
 
+    let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+    os_log(.default, "Audio Session: route reason=%{public}d outputs=%{public}@", reason.rawValue, outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ","))
+    // Do not pause/re-activate during AirPlay/HomePod transfer: system owns route switch.
     switch reason {
     case .newDeviceAvailable:
       let session = AVAudioSession.sharedInstance()
@@ -118,10 +137,11 @@ public class AudioSessionHandler {
 
   func configureBackgroundPlayback() {
     do {
-      try AVAudioSession.sharedInstance().setCategory(AVAudioSession.Category.playback)
+      try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
       try AVAudioSession.sharedInstance().setActive(true)
     } catch {
       eventLogger?.report(topic: "Audio Session", error: error)
     }
   }
 }
+
