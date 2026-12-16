@@ -252,7 +252,10 @@ actor DownloadManager: NSObject, DownloadManageable {
         await self.untrackInFlightDownload(downloadInfo)
         return
       }
-      guard await self.isAllowedToTriggerDownload else { return }
+      guard await self.isAllowedToTriggerDownload else {
+        await self.untrackInFlightDownload(downloadInfo)
+        return
+      }
       await self.addDownloadTaskOperation(downloadRequest: request)
     }
   }
@@ -295,7 +298,10 @@ actor DownloadManager: NSObject, DownloadManageable {
         await self.untrackInFlightDownloads(notRequestedInfos)
       }
       guard !requests.isEmpty else { return }
-      guard await self.isAllowedToTriggerDownload else { return }
+      guard await self.isAllowedToTriggerDownload else {
+        await self.untrackInFlightDownloads(downloadObjects)
+        return
+      }
       for request in requests {
         await self.addDownloadTaskOperation(downloadRequest: request)
       }
@@ -333,9 +339,9 @@ actor DownloadManager: NSObject, DownloadManageable {
     }
   }
 
-  private func _stop() {
+  private func _stop() async {
     isRunning = false
-    cancelDownloads()
+    await _cancelDownloads()
   }
 
   nonisolated func cancelDownloads() {
@@ -405,7 +411,10 @@ actor DownloadManager: NSObject, DownloadManageable {
 
   func _resetFailedDownloads() async {
     let failedRequests = await requestManager.getAndResetFailedDownloads()
-    guard isAllowedToTriggerDownload else { return }
+    guard isAllowedToTriggerDownload else {
+      await untrackInFlightDownloads(failedRequests.map(\.info))
+      return
+    }
     for failedRequest in failedRequests {
       await addDownloadTaskOperation(downloadRequest: failedRequest)
     }
@@ -428,11 +437,10 @@ actor DownloadManager: NSObject, DownloadManageable {
 
   private func addDownloadTaskOperation(downloadRequest: DownloadRequest) async {
     let existingOperation = taskOperations[downloadRequest]
-    // the operation must be unique
-    guard existingOperation == nil else {
-      await untrackInFlightDownload(downloadRequest.info)
-      return
-    }
+    // The operation must be unique. An existing equivalent operation owns the
+    // in-flight entry and untracks it on completion/cancel/suspend, so keep it
+    // tracked here to avoid opening a duplicate-request window.
+    guard existingOperation == nil else { return }
     let asyncOperation = DownloadOperation {
       await self.manageDownload(downloadRequest: downloadRequest)
     }
@@ -444,6 +452,7 @@ actor DownloadManager: NSObject, DownloadManageable {
     guard isAllowedToTriggerDownload else {
       taskOperations[downloadRequest]?.complete()
       taskOperations.removeValue(forKey: downloadRequest)
+      await untrackInFlightDownload(downloadRequest.info)
       return
     }
     try? await storage.perform { asyncCompanion in
