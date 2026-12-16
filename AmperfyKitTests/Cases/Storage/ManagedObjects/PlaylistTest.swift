@@ -753,6 +753,84 @@ class PlaylistTest: XCTestCase {
     checkPlaylistIndexEqualSeedIndex(playlistIndex: 4, seedIndex: 2)
   }
 
+  func testArtworkItemsAndOrdersTrackBatchMutations() throws {
+    let songs = try (0 ..< 5).map { index in
+      try XCTUnwrap(library.getSong(for: account, id: cdHelper.seeder.songs[index].id))
+    }
+    songs[1].artwork = library.createArtwork(account: account)
+    songs[3].artwork = library.createArtwork(account: account)
+    let playlist = library.createPlaylist(account: account)
+    playlist.append(playables: [songs[0], songs[1], songs[2], songs[3], songs[4]])
+    XCTAssertEqual(playlist.items.map { $0.order }, (1 ... 5).map {
+      $0 * Int(PlaylistItemMO.orderDistance)
+    })
+    XCTAssertEqual(playlist.artworkItems.map { $0.playable.id }, [songs[1].id, songs[3].id])
+
+    playlist.movePlaylistItem(fromIndex: 1, to: 4)
+    XCTAssertEqual(playlist.playables.map { $0.id }, [
+      songs[0].id, songs[2].id, songs[3].id, songs[4].id, songs[1].id,
+    ])
+    checkTestPlaylistOrdersStrictlyIncreasing(playlist)
+    XCTAssertEqual(playlist.artworkItems.map { $0.playable.id }, [songs[3].id, songs[1].id])
+
+    playlist.insert(playables: [songs[1]], index: 0)
+    XCTAssertEqual(playlist.artworkItems.map { $0.playable.id }, [
+      songs[1].id, songs[3].id, songs[1].id,
+    ])
+    XCTAssertEqual(playlist.items.first?.playable.id, songs[1].id)
+    checkTestPlaylistOrdersStrictlyIncreasing(playlist)
+
+    playlist.remove(at: 3)
+    XCTAssertEqual(playlist.playables.map { $0.id }, [
+      songs[1].id, songs[0].id, songs[2].id, songs[4].id, songs[1].id,
+    ])
+    XCTAssertEqual(playlist.artworkItems.map { $0.playable.id }, [songs[1].id, songs[1].id])
+    playlist.remove(firstOccurrenceOfPlayable: songs[1])
+    XCTAssertEqual(playlist.artworkItems.map { $0.playable.id }, [songs[1].id])
+  }
+
+  func testRemoveFirstBatch() throws {
+    let songs = try (0 ..< 4).map { index in
+      try XCTUnwrap(library.getSong(for: account, id: cdHelper.seeder.songs[index].id))
+    }
+    songs[0].artwork = library.createArtwork(account: account)
+    songs[2].artwork = library.createArtwork(account: account)
+    let playlist = library.createPlaylist(account: account)
+    playlist.append(playables: [songs[0], songs[1], songs[0], songs[2], songs[3]])
+    let originalDuration = playlist.duration
+    let removedItems = playlist.items.prefix(3)
+    let removedDuration = removedItems.reduce(0) { $0 + $1.playable.duration }
+    let remainingIDs = [songs[2].id, songs[3].id]
+
+    playlist.removeFirst(0)
+    XCTAssertEqual(playlist.playables.map { $0.id }, [
+      songs[0].id, songs[1].id, songs[0].id, songs[2].id, songs[3].id,
+    ])
+    playlist.removeFirst(3)
+    XCTAssertEqual(playlist.playables.map { $0.id }, remainingIDs)
+    XCTAssertEqual(
+      playlist.items.map { $0.order },
+      [4, 5].map { $0 * Int(PlaylistItemMO.orderDistance) }
+    )
+    XCTAssertEqual(playlist.duration, originalDuration - removedDuration)
+    XCTAssertEqual(playlist.songCount, 2)
+    XCTAssertEqual(library.getPlaylistItems(playlist: playlist).count, 2)
+    XCTAssertEqual(playlist.artworkItems.map { $0.playable.id }, [songs[2].id])
+
+    playlist.removeFirst(10)
+    XCTAssertEqual(playlist.items.count, 0)
+    XCTAssertEqual(playlist.duration, 0)
+    XCTAssertEqual(playlist.songCount, 0)
+    XCTAssertEqual(library.getPlaylistItems(playlist: playlist).count, 0)
+    XCTAssertTrue(playlist.artworkItems.isEmpty)
+  }
+
+  private func checkTestPlaylistOrdersStrictlyIncreasing(_ playlist: Playlist) {
+    for index in 1 ..< playlist.items.count {
+      XCTAssertLessThan(playlist.items[index - 1].order, playlist.items[index].order)
+    }
+  }
+
   func testAppendedSongsReachTheItemListWithResolvableIDs() {
     let context = cdHelper.persistentContainer.viewContext
     let itemsController = PlaylistItemsFetchedResultsController(

@@ -254,14 +254,7 @@ public class PlayQueueHandler {
     var playable: AbstractPlayable?
     if playerIndex.queueType == .user, playerIndex.index >= 0, playerIndex.index < userQueueCount {
       playable = getUserQueueItem(at: playerIndex.index)
-      if isUserQueuePlaying {
-        removeItemFromUserQueue(at: 0)
-      }
-      if playerIndex.index > 0 {
-        for _ in 1 ... playerIndex.index {
-          removeItemFromUserQueue(at: 0)
-        }
-      }
+      userQueuePlaylist.removeFirst(playerIndex.index + (isUserQueuePlaying ? 1 : 0))
       playerQueues.setUserQueuePlaying(true)
     } else if playerIndex.queueType == .prev, playerIndex.index >= 0,
               playerIndex.index < prevQueueCount {
