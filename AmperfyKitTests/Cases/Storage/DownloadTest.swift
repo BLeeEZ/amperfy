@@ -194,6 +194,51 @@ class DownloadTest: XCTestCase {
     }
   }
 
+  private func makeDownloadManager(
+    validationCB: @escaping @Sendable ([DownloadElementInfo]) async -> [DownloadElementInfo]
+  ) async throws
+    -> (DownloadManager, URLSession) {
+    let asyncStorage = AsyncCoreDataAccessWrapper(persistentContainer: cdHelper.persistentContainer)
+    let storage = PersistentStorage(
+      coreDataManager: MOCK_CoreDataManager(persistentContainer: cdHelper.persistentContainer)
+    )
+    let delegate = PlayableDownloadDelegate(
+      backendApi: MOCK_BackendApi(),
+      artworkExtractor: EmbeddedArtworkExtractor(),
+      networkMonitor: MOCK_NetworkMonitor()
+    )
+    let requestManager = DownloadRequestManager(
+      accountObjectId: account.managedObject.objectID,
+      storage: asyncStorage,
+      getDownloadDelegateCB: { delegate }
+    )
+    let downloadManager = DownloadManager(
+      name: "TestDownloader",
+      storage: asyncStorage,
+      requestManager: requestManager,
+      getDownloadDelegateCB: { delegate },
+      eventLogger: EventLogger(storage: storage),
+      settings: storage.settings,
+      networkMonitor: MOCK_NetworkMonitor(),
+      notificationHandler: EventNotificationHandler(),
+      urlCleanser: MOCK_BackendApi(),
+      limitCacheSize: false,
+      isFailWithPopupError: false
+    )
+    let urlSession = URLSession(
+      configuration: URLSessionConfiguration.ephemeral,
+      delegate: downloadManager,
+      delegateQueue: nil
+    )
+    downloadManager.initialize(
+      urlSession: urlSession,
+      isCheckForCachedNeeded: true,
+      validationCB: validationCB
+    )
+    try await waitUntil(timeout: 5) { await downloadManager.urlSession != nil }
+    return (downloadManager, urlSession)
+  }
+
   private func readSessionDownloadState(
     downloadObjectID: NSManagedObjectID,
     songObjectID: NSManagedObjectID,
@@ -348,6 +393,96 @@ class DownloadTest: XCTestCase {
     XCTAssertEqual(state.contentTypeTranscoded, "audio/mpeg")
     XCTAssertTrue(state.logMessages.isEmpty)
     assertCachedAndRemove(state)
+  }
+
+  func testDuplicateDownloadRequestsAreCoalescedWhileInFlight() async throws {
+    let song = createUncachedSong(id: UUID().uuidString, account: account)
+    library.saveContext()
+    let counter = MOCK_ValidationCounter()
+    let (downloadManager, urlSession) = try await makeDownloadManager { _ in
+      await counter.increment()
+      return []
+    }
+    defer { urlSession.invalidateAndCancel() }
+
+    downloadManager.download(object: song)
+    downloadManager.download(object: song)
+
+    try await waitUntil(timeout: 3) { await counter.value == 1 }
+    try await Task.sleep(nanoseconds: 200_000_000)
+    let validationCount = await counter.value
+    XCTAssertEqual(validationCount, 1)
+  }
+
+  func testFilteredDownloadRequestIsUntrackedForRetry() async throws {
+    let song = createUncachedSong(id: UUID().uuidString, account: account)
+    library.saveContext()
+    let counter = MOCK_ValidationCounter()
+    let (downloadManager, urlSession) = try await makeDownloadManager { _ in
+      await counter.increment()
+      return []
+    }
+    defer { urlSession.invalidateAndCancel() }
+
+    downloadManager.download(object: song)
+    try await waitUntil(timeout: 3) { await counter.value == 1 }
+    try await Task.sleep(nanoseconds: 200_000_000)
+
+    downloadManager.download(object: song)
+    try await waitUntil(timeout: 3) { await counter.value == 2 }
+    let validationCount = await counter.value
+    XCTAssertEqual(validationCount, 2)
+  }
+
+  func testBatchDownloadDeduplicatesAndUntracksRequests() async throws {
+    let songA = createUncachedSong(id: UUID().uuidString, account: account)
+    let songB = createUncachedSong(id: UUID().uuidString, account: account)
+    let songC = createUncachedSong(id: UUID().uuidString, account: account)
+    library.saveContext()
+    let recorder = MOCK_ValidationRecorder()
+    let (downloadManager, urlSession) = try await makeDownloadManager { infos in
+      await recorder.record(infos)
+      return []
+    }
+    defer { urlSession.invalidateAndCancel() }
+
+    downloadManager.download(objects: [songA, songA, songB])
+    downloadManager.download(objects: [songA, songC])
+
+    try await waitUntil(timeout: 3) { await recorder.callCount == 2 }
+    let recordedInfos = await recorder.calls.flatMap { $0 }
+    let expectedObjectIDs = Set([songA.objectID, songB.objectID, songC.objectID])
+    XCTAssertEqual(recordedInfos.count, 3)
+    XCTAssertEqual(Set(recordedInfos.map(\.objectId)), expectedObjectIDs)
+
+    try await Task.sleep(nanoseconds: 200_000_000)
+    downloadManager.download(objects: [songA])
+    try await waitUntil(timeout: 3) { await recorder.callCount == 3 }
+    let lastCall = await recorder.calls.last
+    XCTAssertEqual(lastCall?.count, 1)
+    XCTAssertEqual(lastCall?.first?.objectId, songA.objectID)
+  }
+}
+
+// MARK: - MOCK_ValidationCounter
+
+private actor MOCK_ValidationCounter {
+  private(set) var value = 0
+
+  func increment() {
+    value += 1
+  }
+}
+
+// MARK: - MOCK_ValidationRecorder
+
+private actor MOCK_ValidationRecorder {
+  private(set) var calls = [[DownloadElementInfo]]()
+
+  var callCount: Int { calls.count }
+
+  func record(_ infos: [DownloadElementInfo]) {
+    calls.append(infos)
   }
 }
 

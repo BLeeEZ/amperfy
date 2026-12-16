@@ -2036,6 +2036,14 @@ public class LibraryStorage: PlayableFileCachable {
     return artworks ?? [Artwork]()
   }
 
+  func getArtworksDict(
+    account: Account,
+    remoteInfos: Set<ArtworkRemoteInfo>
+  )
+    -> [ArtworkRemoteInfo: Artwork] {
+    getArtworks(account: account, remoteInfos: remoteInfos)
+  }
+
   public func getArtwork(for account: Account, remoteInfo: ArtworkRemoteInfo) -> Artwork? {
     let fetchRequest = ArtworkMO.fetchRequest()
     fetchRequest.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
@@ -2798,7 +2806,7 @@ public class LibraryStorage: PlayableFileCachable {
     return songMOs?.compactMap { Song(managedObject: $0) } ?? [Song]()
   }
 
-  private func getSongsDict(account: Account, ids: Set<String>) -> [String: Song] {
+  func getSongsDict(account: Account, ids: Set<String>) -> [String: Song] {
     let songs = getSongs(account: account, ids: ids)
 
     var songDict = [String: Song]()
@@ -2835,7 +2843,7 @@ public class LibraryStorage: PlayableFileCachable {
     return podcastEpisodeMOs?.compactMap { PodcastEpisode(managedObject: $0) } ?? [PodcastEpisode]()
   }
 
-  private func getPodcastEpisodesDict(
+  func getPodcastEpisodesDict(
     account: Account,
     ids: Set<String>
   )

@@ -69,6 +69,10 @@ extension PlaylistMO {
 
   static let relationshipKeyPathsForPrefetching = [
     #keyPath(PlaylistMO.artworkItems),
+    // Core Data nested relationship paths have to be string literals.
+    "artworkItems.playable",
+    "artworkItems.playable.artwork",
+    "artworkItems.playable.embeddedArtwork",
   ]
 }
 

@@ -122,10 +122,26 @@ extension Int {
   }
 }
 
+// MARK: - SharedIso8601DateFormatter
+
+private final class SharedIso8601DateFormatter: @unchecked Sendable {
+  private let formatter = ISO8601DateFormatter()
+  private let lock = NSLock()
+
+  func date(from string: String) -> Date? {
+    lock.withLock { formatter.date(from: string) }
+  }
+
+  func string(from date: Date) -> String {
+    lock.withLock { formatter.string(from: date) }
+  }
+}
+
+private let sharedIso8601DateFormatter = SharedIso8601DateFormatter()
+
 extension String {
   public var asIso8601Date: Date? {
-    let dateFormatter = ISO8601DateFormatter()
-    return dateFormatter.date(from: self)
+    sharedIso8601DateFormatter.date(from: self)
   }
 
   public var asByteCount: Int? {
@@ -296,8 +312,7 @@ extension Data {
 
 extension Date {
   public var asIso8601String: String {
-    let dateFormatter = ISO8601DateFormatter()
-    return dateFormatter.string(from: self)
+    sharedIso8601DateFormatter.string(from: self)
   }
 
   public var asShortDayMonthString: String {

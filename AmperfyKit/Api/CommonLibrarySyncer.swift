@@ -178,18 +178,22 @@ class CommonLibrarySyncer {
         return
       }
       statusNotifyier?.notifySyncStarted(ofType: .cache, totalCount: totalCount)
+      let artworkRemoteInfos = Set(cachedArtworks.map {
+        ArtworkRemoteInfo(id: $0.id, type: $0.type)
+      })
+      var artworkDict = artworkRemoteInfos.isEmpty ? [:] : asyncCompanion.library.getArtworksDict(
+        account: accountAsync,
+        remoteInfos: artworkRemoteInfos
+      )
       for cachedArtwork in cachedArtworks {
-        let artwork = asyncCompanion.library.getArtwork(
-          for: accountAsync,
-          remoteInfo: ArtworkRemoteInfo(
-            id: cachedArtwork.id,
-            type: cachedArtwork.type
-          )
-        ) ?? asyncCompanion.library.createArtwork(account: accountAsync)
+        let remoteInfo = ArtworkRemoteInfo(id: cachedArtwork.id, type: cachedArtwork.type)
+        let artwork = artworkDict[remoteInfo]
+          ?? asyncCompanion.library.createArtwork(account: accountAsync)
         artwork.id = cachedArtwork.id
         artwork.type = cachedArtwork.type
         artwork.relFilePath = cachedArtwork.relFilePath
         artwork.status = .CustomImage
+        artworkDict[remoteInfo] = artwork
         statusNotifyier?.notifyParsedObject(ofType: .cache)
       }
       for cachedSong in cachedSongs {
@@ -206,19 +210,32 @@ class CommonLibrarySyncer {
         episode.contentTypeTranscoded = cachedEpisode.mimeType
         statusNotifyier?.notifyParsedObject(ofType: .cache)
       }
+      let songIDs = Set(
+        cachedEmbeddedArtworks.filter(\.isSong).map(\.id)
+          + cachedLyrics.filter(\.isSong).map(\.id)
+      )
+      var songDict = songIDs.isEmpty ? [:] : asyncCompanion.library.getSongsDict(
+        account: accountAsync,
+        ids: songIDs
+      )
+      let episodeIDs = Set(
+        cachedEmbeddedArtworks.filter { !$0.isSong }.map(\.id)
+          + cachedLyrics.filter { !$0.isSong }.map(\.id)
+      )
+      let episodeDict = episodeIDs.isEmpty ? [:] : asyncCompanion.library
+        .getPodcastEpisodesDict(
+          account: accountAsync,
+          ids: episodeIDs
+        )
       // match embedded artworks after songs/episods so that owner are already created
       for cachedEmbeddedArtwork in cachedEmbeddedArtworks {
         if cachedEmbeddedArtwork.isSong,
-           let song = asyncCompanion.library.getSong(
-             for: accountAsync,
-             id: cachedEmbeddedArtwork.id
-           ) {
+           let song = songDict[cachedEmbeddedArtwork.id] {
           let embeddedArtwork = asyncCompanion.library.createEmbeddedArtwork(account: accountAsync)
           embeddedArtwork.relFilePath = cachedEmbeddedArtwork.relFilePath
           embeddedArtwork.owner = song
         } else if !cachedEmbeddedArtwork.isSong,
-                  let episode = asyncCompanion.library
-                  .getPodcastEpisode(for: accountAsync, id: cachedEmbeddedArtwork.id) {
+                  let episode = episodeDict[cachedEmbeddedArtwork.id] {
           let embeddedArtwork = asyncCompanion.library.createEmbeddedArtwork(account: accountAsync)
           embeddedArtwork.relFilePath = cachedEmbeddedArtwork.relFilePath
           embeddedArtwork.owner = episode
@@ -228,17 +245,15 @@ class CommonLibrarySyncer {
       // match lyrics after songs/episods so that owner are already created
       for cachedLyric in cachedLyrics {
         if cachedLyric.isSong {
-          var song = asyncCompanion.library.getSong(for: accountAsync, id: cachedLyric.id)
+          var song = songDict[cachedLyric.id]
           if song == nil {
             song = asyncCompanion.library.createSong(account: accountAsync)
             song?.id = cachedLyric.id
+            songDict[cachedLyric.id] = song
           }
           song?.lyricsRelFilePath = cachedLyric.relFilePath
         } else if !cachedLyric.isSong,
-                  let _ = asyncCompanion.library.getPodcastEpisode(
-                    for: accountAsync,
-                    id: cachedLyric.id
-                  ) {
+                  let _ = episodeDict[cachedLyric.id] {
           // not supported
         }
         statusNotifyier?.notifyParsedObject(ofType: .cache)
