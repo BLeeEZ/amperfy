@@ -38,8 +38,9 @@ public final class PlaylistMO: NSManagedObject {
   }
 
   fileprivate func updateSongCount() {
-    guard Int16(clamping: items.count) != songCount else { return }
-    songCount = Int16(clamping: items.count)
+    let itemCount = (value(forKey: #keyPath(items)) as? NSOrderedSet)?.count ?? 0
+    guard Int16(clamping: itemCount) != songCount else { return }
+    songCount = Int16(clamping: itemCount)
   }
 
   public func removeAllItems() {
@@ -48,7 +49,8 @@ public final class PlaylistMO: NSManagedObject {
   }
 
   public func moveInsideItems(fromIndex: Int, to: Int) {
-    let fromItem = items[fromIndex]
+    let orderedItems = value(forKey: #keyPath(items)) as! NSOrderedSet
+    let fromItem = orderedItems.object(at: fromIndex) as! PlaylistItemMO
     removeFromItems(at: fromIndex)
     insertIntoItems(fromItem, at: to)
   }

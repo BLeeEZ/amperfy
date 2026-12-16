@@ -536,6 +536,109 @@ public struct AmperfySettings: Sendable, Codable {
     return e
   }()
 
+  /// Shared between copies of `AmperfySettings` so mutations through one copy are visible to all.
+  private final class SettingsCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var appSettings = AppSettings()
+    private var userSettings = UserSettings()
+    private var accountSettings = AccountSettings()
+    private var isAppSettingsLoaded = false
+    private var isUserSettingsLoaded = false
+    private var isAccountSettingsLoaded = false
+
+    init() {}
+
+    init(app: AppSettings, user: UserSettings, accounts: AccountSettings) {
+      self.appSettings = app
+      self.userSettings = user
+      self.accountSettings = accounts
+      self.isAppSettingsLoaded = true
+      self.isUserSettingsLoaded = true
+      self.isAccountSettingsLoaded = true
+    }
+
+    func getApp() -> AppSettings {
+      lock.lock()
+      defer { lock.unlock() }
+      if !isAppSettingsLoaded {
+        isAppSettingsLoaded = true
+        if let data = UserDefaults.standard
+          .data(forKey: PersistentStorage.UserDefaultsKey.SettingsApp.rawValue) {
+          do {
+            appSettings = try AmperfySettings.decodeFillingMissingKeys(
+              AppSettings.self,
+              from: data,
+              defaults: .init()
+            )
+          } catch {
+            os_log("Decoding app settings failed: %s", type: .error, String(describing: error))
+          }
+        }
+      }
+      return appSettings
+    }
+
+    func setApp(_ newValue: AppSettings) {
+      lock.lock()
+      defer { lock.unlock() }
+      appSettings = newValue
+      isAppSettingsLoaded = true
+    }
+
+    func getUser() -> UserSettings {
+      lock.lock()
+      defer { lock.unlock() }
+      if !isUserSettingsLoaded {
+        isUserSettingsLoaded = true
+        if let data = UserDefaults.standard
+          .data(forKey: PersistentStorage.UserDefaultsKey.SettingsUser.rawValue) {
+          do {
+            userSettings = try AmperfySettings.decodeFillingMissingKeys(
+              UserSettings.self,
+              from: data,
+              defaults: .init()
+            )
+          } catch {
+            os_log("Decoding user settings failed: %s", type: .error, String(describing: error))
+          }
+        }
+      }
+      return userSettings
+    }
+
+    func setUser(_ newValue: UserSettings) {
+      lock.lock()
+      defer { lock.unlock() }
+      userSettings = newValue
+      isUserSettingsLoaded = true
+    }
+
+    func getAccounts() -> AccountSettings {
+      lock.lock()
+      defer { lock.unlock() }
+      if !isAccountSettingsLoaded {
+        isAccountSettingsLoaded = true
+        if let data = UserDefaults.standard
+          .data(forKey: PersistentStorage.UserDefaultsKey.SettingsAccount.rawValue) {
+          do {
+            accountSettings = try AmperfySettings.decoder.decode(
+              AccountSettings.self,
+              from: data
+            )
+          } catch {}
+        }
+      }
+      return accountSettings
+    }
+
+    func setAccounts(_ newValue: AccountSettings) {
+      lock.lock()
+      defer { lock.unlock() }
+      accountSettings = newValue
+      isAccountSettingsLoaded = true
+    }
+  }
+
   /// Settings saved by an older app version lack the fields added since. Decoding them would
   /// fail, so fill those fields in from `defaults` and keep everything that was saved.
   private static func decodeFillingMissingKeys<T: Codable>(
@@ -557,23 +660,41 @@ public struct AmperfySettings: Sendable, Codable {
     return try decoder.decode(type, from: JSONSerialization.data(withJSONObject: merged))
   }
 
-  private var _appSettings: AppSettings = .init()
+  private let cache: SettingsCache
+
+  public init() {
+    self.cache = SettingsCache()
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case app = "_appSettings"
+    case user = "_userSettings"
+    case accounts = "_accountSettings"
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.cache = SettingsCache(
+      app: try container.decodeIfPresent(AppSettings.self, forKey: .app) ?? AppSettings(),
+      user: try container.decodeIfPresent(UserSettings.self, forKey: .user) ?? UserSettings(),
+      accounts: try container.decodeIfPresent(AccountSettings.self, forKey: .accounts)
+        ?? AccountSettings()
+    )
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(app, forKey: .app)
+    try container.encode(user, forKey: .user)
+    try container.encode(accounts, forKey: .accounts)
+  }
+
   public var app: AppSettings {
-    get {
-      guard let data = UserDefaults.standard
-        .data(forKey: PersistentStorage.UserDefaultsKey.SettingsApp.rawValue)
-      else { return _appSettings }
-      do {
-        return try Self.decodeFillingMissingKeys(AppSettings.self, from: data, defaults: .init())
-      } catch {
-        os_log("Decoding app settings failed: %s", type: .error, String(describing: error))
-        return _appSettings
-      }
-    }
+    get { cache.getApp() }
     set {
-      _appSettings = newValue
+      cache.setApp(newValue)
       do {
-        let data = try Self.encoder.encode(_appSettings)
+        let data = try Self.encoder.encode(newValue)
         UserDefaults.standard.set(
           data,
           forKey: PersistentStorage.UserDefaultsKey.SettingsApp.rawValue
@@ -582,23 +703,12 @@ public struct AmperfySettings: Sendable, Codable {
     }
   }
 
-  private var _userSettings: UserSettings = .init()
   public var user: UserSettings {
-    get {
-      guard let data = UserDefaults.standard
-        .data(forKey: PersistentStorage.UserDefaultsKey.SettingsUser.rawValue)
-      else { return _userSettings }
-      do {
-        return try Self.decodeFillingMissingKeys(UserSettings.self, from: data, defaults: .init())
-      } catch {
-        os_log("Decoding user settings failed: %s", type: .error, String(describing: error))
-        return _userSettings
-      }
-    }
+    get { cache.getUser() }
     set {
-      _userSettings = newValue
+      cache.setUser(newValue)
       do {
-        let data = try Self.encoder.encode(_userSettings)
+        let data = try Self.encoder.encode(newValue)
         UserDefaults.standard.set(
           data,
           forKey: PersistentStorage.UserDefaultsKey.SettingsUser.rawValue
@@ -607,22 +717,12 @@ public struct AmperfySettings: Sendable, Codable {
     }
   }
 
-  private var _accountSettings: AccountSettings = .init()
   public var accounts: AccountSettings {
-    get {
-      guard let data = UserDefaults.standard
-        .data(forKey: PersistentStorage.UserDefaultsKey.SettingsAccount.rawValue)
-      else { return _accountSettings }
-      do {
-        return try Self.decoder.decode(AccountSettings.self, from: data)
-      } catch {
-        return _accountSettings
-      }
-    }
+    get { cache.getAccounts() }
     set {
-      _accountSettings = newValue
+      cache.setAccounts(newValue)
       do {
-        let data = try Self.encoder.encode(_accountSettings)
+        let data = try Self.encoder.encode(newValue)
         UserDefaults.standard.set(
           data,
           forKey: PersistentStorage.UserDefaultsKey.SettingsAccount.rawValue

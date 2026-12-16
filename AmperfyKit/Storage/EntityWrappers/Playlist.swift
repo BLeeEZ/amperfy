@@ -57,7 +57,9 @@ public class Playlist: Identifyable {
 
   public func updateArtworkItems() {
     var updatedArtworkItems = [PlaylistItemMO]()
-    for (index, playlistItem) in managedObject.items.enumerated() {
+    let items = orderedItems
+    for index in 0 ..< items.count {
+      guard let playlistItem = items.object(at: index) as? PlaylistItemMO else { continue }
       if playlistItem.playable.artwork != nil {
         updatedArtworkItems.append(playlistItem)
         if updatedArtworkItems.count >= 4 || index > Self.artworkItemMaxLookCount {
@@ -199,8 +201,8 @@ public class Playlist: Identifyable {
   }
 
   public var lastPlayableIndex: Int {
-    guard !playables.isEmpty else { return 0 }
-    return playables.count - 1
+    let count = orderedItems.count
+    return count > 0 ? count - 1 : 0
   }
 
   public var isCached: Bool {
@@ -271,7 +273,8 @@ public class Playlist: Identifyable {
 
   public func createAndAppendPlaylistItem(for playable: AbstractPlayable) {
     let playlistItem = library.createPlaylistItem(playable: playable)
-    let lastPlaylistItemOrder = managedObject.items.last?.order ?? Int32(managedObject.items.count)
+    let items = orderedItems
+    let lastPlaylistItemOrder = (items.lastObject as? PlaylistItemMO)?.order ?? Int32(items.count)
     playlistItem.managedObject.order = lastPlaylistItemOrder + PlaylistItemMO.orderDistance
     managedObject.addToItems(playlistItem.managedObject)
   }
@@ -294,7 +297,9 @@ public class Playlist: Identifyable {
   }
 
   public func reassignOrder() {
-    for (index, item) in managedObject.items.enumerated() {
+    let items = orderedItems
+    for index in 0 ..< items.count {
+      guard let item = items.object(at: index) as? PlaylistItemMO else { continue }
       item.order = Int32(index + 1) * PlaylistItemMO.orderDistance
     }
   }
@@ -337,26 +342,28 @@ public class Playlist: Identifyable {
     movingFromIndex: Int? = nil
   )
     -> [Int32]? {
-    assert(at <= (isMove ? managedObject.items.count - 1 : managedObject.items.count))
+    let items = orderedItems
+    assert(at <= (isMove ? items.count - 1 : items.count))
     var orders = [Int32]()
     if at == 0 {
-      if managedObject.items.isEmpty {
+      guard let firstItem = items.firstObject as? PlaylistItemMO else {
         return Array(1 ... Int32(itemToInsertCount))
           .compactMap { $0 * PlaylistItemMO.orderDistance }
-      } else if managedObject.items[0].order < itemToInsertCount {
+      }
+      if firstItem.order < itemToInsertCount {
         // there is no space left to insert
         return nil
       } else {
         let spreadOrders = createEvenlySpreadIndicesInRangeOffset(
           indexCount: itemToInsertCount,
-          range: Int(managedObject.items[0].order)
+          range: Int(firstItem.order)
         )
         orders = spreadOrders.compactMap { $0 - 1 }
         assert(orders.count == itemToInsertCount)
       }
-    } else if at == (isMove ? managedObject.items.count - 1 : managedObject.items.count) {
+    } else if at == (isMove ? items.count - 1 : items.count) {
       // last playlist item
-      let lastOrder = managedObject.items.last!.order
+      let lastOrder = (items.lastObject as! PlaylistItemMO).order
       for index in 0 ... Int32(itemToInsertCount - 1) {
         orders.append(lastOrder + ((index + 1) * PlaylistItemMO.orderDistance))
       }
@@ -365,8 +372,8 @@ public class Playlist: Identifyable {
       // somewhere in the array
       let isMovingTowardsEnd = isMove && (movingFromIndex ?? at) < at
       let insertBeforeIndex = isMovingTowardsEnd ? at + 1 : at
-      let oneBeforeToItemMO = managedObject.items[insertBeforeIndex - 1]
-      let targetItemMO = managedObject.items[insertBeforeIndex]
+      let oneBeforeToItemMO = items.object(at: insertBeforeIndex - 1) as! PlaylistItemMO
+      let targetItemMO = items.object(at: insertBeforeIndex) as! PlaylistItemMO
       let spaceToInsert = targetItemMO.order - oneBeforeToItemMO.order - 1
       if spaceToInsert < itemToInsertCount {
         // there is no space left to insert
@@ -384,7 +391,7 @@ public class Playlist: Identifyable {
   }
 
   public func insert(playables playablesToInsert: [AbstractPlayable], index insertIndex: Int = 0) {
-    guard insertIndex <= managedObject.items.count, insertIndex >= 0,
+    guard insertIndex <= orderedItems.count, insertIndex >= 0,
           !playablesToInsert.isEmpty else { return }
 
     let insertationCount = playablesToInsert.count
@@ -414,10 +421,11 @@ public class Playlist: Identifyable {
   }
 
   public func movePlaylistItem(fromIndex: Int, to: Int) {
-    guard fromIndex >= 0, fromIndex < managedObject.items.count, to >= 0,
-          to < managedObject.items.count, fromIndex != to else { return }
+    let itemCount = orderedItems.count
+    guard fromIndex >= 0, fromIndex < itemCount, to >= 0,
+          to < itemCount, fromIndex != to else { return }
 
-    let fromItemMO = managedObject.items[fromIndex]
+    let fromItemMO = orderedItems.object(at: fromIndex) as! PlaylistItemMO
     let newOrders = getOrdersToInsert(
       at: to,
       itemToInsertCount: 1,
@@ -433,16 +441,14 @@ public class Playlist: Identifyable {
     }
 
     updateChangeDate()
-    if fromIndex < Self.artworkItemMaxLookCount || to < Self.artworkItemMaxLookCount {
-      updateArtworkItems()
-    }
     updateArtworkItems()
     library.saveContext()
   }
 
   public func remove(at index: Int) {
-    guard index < managedObject.items.count else { return }
-    let itemToBeRemovedMO = managedObject.items[index]
+    let items = orderedItems
+    guard index >= 0, index < items.count else { return }
+    let itemToBeRemovedMO = items.object(at: index) as! PlaylistItemMO
     managedObject.removeFromItems(at: index)
     library.deletePlaylistItemMO(item: itemToBeRemovedMO)
 
@@ -454,22 +460,62 @@ public class Playlist: Identifyable {
     library.saveContext()
   }
 
+  public func removeFirst(_ count: Int) {
+    let items = orderedItems
+    let removeCount = min(count, items.count)
+    guard removeCount > 0 else { return }
+
+    var removedItems = [PlaylistItemMO]()
+    removedItems.reserveCapacity(removeCount)
+    for index in 0 ..< removeCount {
+      if let item = items.object(at: index) as? PlaylistItemMO {
+        removedItems.append(item)
+      }
+    }
+    managedObject.removeFromItems(
+      at: NSIndexSet(indexesIn: NSRange(location: 0, length: removeCount))
+    )
+    for item in removedItems {
+      updateDuration(byReducingDuration: Int(item.playable.combinedDuration))
+      library.deletePlaylistItemMO(item: item)
+    }
+
+    updateChangeDate()
+    updateArtworkItems()
+    library.saveContext()
+  }
+
   public func remove(firstOccurrenceOfPlayable playable: AbstractPlayable) {
     let targetPlayableMO = playable.playableManagedObject
-    if let targetIndex = managedObject.items
-      .firstIndex(where: { $0.playable == targetPlayableMO }) {
-      remove(at: targetIndex)
+    let items = orderedItems
+    for index in 0 ..< items.count {
+      if let item = items.object(at: index) as? PlaylistItemMO, item.playable == targetPlayableMO {
+        remove(at: index)
+        return
+      }
     }
   }
 
   public func getFirstIndex(item: PlaylistItem) -> Int? {
     let itemMO = item.managedObject
-    return managedObject.items.firstIndex(where: { $0 == itemMO })
+    let items = orderedItems
+    for index in 0 ..< items.count {
+      if let orderedItem = items.object(at: index) as? PlaylistItemMO, orderedItem == itemMO {
+        return index
+      }
+    }
+    return nil
   }
 
   public func getFirstIndex(playable: AbstractPlayable) -> Int? {
     let targetPlayableMO = playable.playableManagedObject
-    return managedObject.items.firstIndex(where: { $0.playable == targetPlayableMO })
+    let items = orderedItems
+    for index in 0 ..< items.count {
+      if let item = items.object(at: index) as? PlaylistItemMO, item.playable == targetPlayableMO {
+        return index
+      }
+    }
+    return nil
   }
 
   public func removeAllItems() {
