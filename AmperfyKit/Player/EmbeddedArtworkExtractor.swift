@@ -20,7 +20,7 @@
 //
 
 @preconcurrency import ID3TagEditor
-import UIKit
+import ImageIO
 
 final class EmbeddedArtworkExtractor: Sendable {
   private let id3TagEditor = ID3TagEditor()
@@ -44,48 +44,53 @@ final class EmbeddedArtworkExtractor: Sendable {
     let tagContentReader = ID3TagContentReader(id3Tag: id3Tag)
     let artworks = tagContentReader.attachedPictures()
 
+    // if there is a valid frontCover artwork take this as embedded artwork
+    let frontCoverData = artworks.lazy
+      .filter { $0.type == .frontCover && self.isValidImageData($0.picture) }
+      .first?.picture
+    // take the first valid other available artwork
+    let artworkData = frontCoverData
+      ?? artworks.lazy.map(\.picture).first(where: { self.isValidImageData($0) })
+    guard let artworkData else { return }
+
     try await storage.perform { asyncCompanion in
       let playable = AbstractPlayable(
         managedObject: asyncCompanion.context
           .object(with: playableInfo.objectID) as! AbstractPlayableMO
       )
-
-      // if there is a frontCover artwork take this as embedded artwork
-      if let frontCoverArtwork = artworks.lazy.filter({ $0.type == .frontCover }).first,
-         let artworkImage = UIImage(data: frontCoverArtwork.picture) {
-        self.saveEmbeddedImageInLibrary(
-          library: asyncCompanion.library,
-          playable: playable,
-          embeddedImage: artworkImage
-        )
-        // take the first other available artwork
-      } else if let artworkImage = artworks.lazy.compactMap({ UIImage(data: $0.picture) }).first {
-        self.saveEmbeddedImageInLibrary(
-          library: asyncCompanion.library,
-          playable: playable,
-          embeddedImage: artworkImage
-        )
-      }
+      self.saveEmbeddedImageInLibrary(
+        library: asyncCompanion.library,
+        playable: playable,
+        embeddedImageData: artworkData
+      )
     }
+  }
+
+  private func isValidImageData(_ data: Data) -> Bool {
+    guard !data.isEmpty,
+          let imageSource = CGImageSourceCreateWithData(data as CFData, nil)
+    else { return false }
+    return CGImageSourceGetCount(imageSource) > 0
   }
 
   private func saveEmbeddedImageInLibrary(
     library: LibraryStorage,
     playable: AbstractPlayable,
-    embeddedImage: UIImage
+    embeddedImageData: Data
   ) {
     guard let account = playable.account else { return }
     let embeddedArtwork = library.createEmbeddedArtwork(account: account)
     embeddedArtwork.owner = playable
 
+    // Keep the .png cache path for compatibility: remote artwork downloads store
+    // original encoded bytes under .png too and image loading sniffs the data format.
     guard let relFilePath = fileManager.createRelPath(for: embeddedArtwork),
-          let absFilePath = fileManager.getAbsoluteAmperfyPath(relFilePath: relFilePath),
-          let pngData = embeddedImage.pngData()
+          let absFilePath = fileManager.getAbsoluteAmperfyPath(relFilePath: relFilePath)
     else { return }
 
     do {
       try fileManager.writeDataExcludedFromBackup(
-        data: pngData,
+        data: embeddedImageData,
         to: absFilePath,
         accountInfo: account.info
       )
