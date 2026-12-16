@@ -23,6 +23,130 @@ import CoreData
 import ImageIO
 import UIKit
 
+// MARK: - CachedImageEntry
+
+private final class CachedImageEntry: @unchecked Sendable {
+  let image: UIImage
+  let cacheKey: String
+  let imagePath: String
+  let pixelSize: Int
+
+  init(image: UIImage, cacheKey: String, imagePath: String, pixelSize: Int) {
+    self.image = image
+    self.cacheKey = cacheKey
+    self.imagePath = imagePath
+    self.pixelSize = pixelSize
+  }
+}
+
+// MARK: - LibraryEntityImageCache
+
+private final class LibraryEntityImageCache: NSObject, NSCacheDelegate, @unchecked Sendable {
+  private let cache: NSCache<NSString, CachedImageEntry> = {
+    let cache = NSCache<NSString, CachedImageEntry>()
+    cache.totalCostLimit = 80 * 1024 * 1024
+    cache.countLimit = 400
+    return cache
+  }()
+
+  private let lock = NSRecursiveLock()
+  private var cacheKeysByPath = [String: [Int: String]]()
+
+  override init() {
+    super.init()
+    cache.delegate = self
+  }
+
+  func image(forKey cacheKey: String) -> UIImage? {
+    cache.object(forKey: cacheKey as NSString)?.image
+  }
+
+  func image(forPath imagePath: String, minimumPixelSize: Int? = nil) -> UIImage? {
+    lock.lock()
+    let keys = cacheKeysByPath[imagePath]
+    lock.unlock()
+    guard let keys else { return nil }
+    var bestImage: UIImage?
+    var staleKeys = [(pixelSize: Int, cacheKey: String)]()
+    for pixelSize in keys.keys.sorted(by: >) {
+      guard let cacheKey = keys[pixelSize] else { continue }
+      if let entry = cache.object(forKey: cacheKey as NSString) {
+        if bestImage == nil, minimumPixelSize.map({ pixelSize >= $0 }) ?? true {
+          bestImage = entry.image
+        }
+      } else {
+        staleKeys.append((pixelSize, cacheKey))
+      }
+    }
+    if !staleKeys.isEmpty {
+      lock.lock()
+      if var currentKeys = cacheKeysByPath[imagePath] {
+        for stale in staleKeys where currentKeys[stale.pixelSize] == stale.cacheKey {
+          currentKeys.removeValue(forKey: stale.pixelSize)
+        }
+        if currentKeys.isEmpty {
+          cacheKeysByPath[imagePath] = nil
+        } else {
+          cacheKeysByPath[imagePath] = currentKeys
+        }
+      }
+      lock.unlock()
+    }
+    return bestImage
+  }
+
+  func setImage(
+    _ image: UIImage,
+    cacheKey: String,
+    imagePath: String,
+    pixelSize: Int
+  ) {
+    let cost: Int
+    if let cgImage = image.cgImage {
+      cost = cgImage.bytesPerRow * cgImage.height
+    } else {
+      let width = Int(image.size.width * image.scale)
+      let height = Int(image.size.height * image.scale)
+      cost = width * height * 4
+    }
+    let entry = CachedImageEntry(
+      image: image,
+      cacheKey: cacheKey,
+      imagePath: imagePath,
+      pixelSize: pixelSize
+    )
+    cache.setObject(entry, forKey: cacheKey as NSString, cost: cost)
+    lock.lock()
+    cacheKeysByPath[imagePath, default: [:]][pixelSize] = cacheKey
+    lock.unlock()
+  }
+
+  func removeImages(forPath imagePath: String) {
+    lock.lock()
+    let keys = cacheKeysByPath.removeValue(forKey: imagePath)
+    lock.unlock()
+    guard let keys else { return }
+    for cacheKey in keys.values {
+      cache.removeObject(forKey: cacheKey as NSString)
+    }
+  }
+
+  func cache(_ cache: NSCache<AnyObject, AnyObject>, willEvictObject obj: Any) {
+    guard let entry = obj as? CachedImageEntry else { return }
+    lock.lock()
+    defer { lock.unlock() }
+    guard var keys = cacheKeysByPath[entry.imagePath] else { return }
+    if keys[entry.pixelSize] == entry.cacheKey {
+      keys.removeValue(forKey: entry.pixelSize)
+    }
+    if keys.isEmpty {
+      cacheKeysByPath[entry.imagePath] = nil
+    } else {
+      cacheKeysByPath[entry.imagePath] = keys
+    }
+  }
+}
+
 extension LibraryEntityImage {
   // Cache should not be used between different instances -> iOS and Carplay
   static public func getImageToDisplayImmediately(
@@ -35,9 +159,18 @@ extension LibraryEntityImage {
     if let artworkImagePath = libraryEntity.imagePath(
       setting: artworkDisplayPreference
     ) {
-      if useCache, let cachedImg = Self.cachedImage(forPath: artworkImagePath) {
-        return cachedImg
-      } else if let directlyLoadedImage = UIImage(named: artworkImagePath) {
+      if useCache {
+        if let cachedImg = Self.cachedImage(
+          forPath: artworkImagePath,
+          minimumPixelSize: Self.immediateThumbnailPixelSize
+        ) {
+          return cachedImg
+        }
+        if let immediateImage = Self.loadImmediateImage(forPath: artworkImagePath) {
+          return immediateImage
+        }
+      }
+      if let directlyLoadedImage = UIImage(named: artworkImagePath) {
         return directlyLoadedImage
       }
     }
@@ -52,19 +185,12 @@ extension LibraryEntityImage {
 
 @MainActor
 public class LibraryEntityImage: RoundedImage {
-  static private let cache: NSCache<NSString, UIImage> = {
-    let cache = NSCache<NSString, UIImage>()
-    cache.totalCostLimit = 80 * 1024 * 1024
-    cache.countLimit = 400
-    return cache
-  }()
-
-  static private var cacheKeysByPath = [String: [Int: String]]()
+  static private let imageCache = LibraryEntityImageCache()
   static private var inFlightLoads = [String: Task<UIImage?, Never>]()
 
   static private let thumbnailPixelSizeBucket: CGFloat = 64
-  static private let defaultThumbnailPixelSize: CGFloat = 512
   static private let minimumThumbnailPixelSize: CGFloat = 64
+  static private let immediateThumbnailPixelSize: Int = 1536
 
   private let appDelegate: AmperKit
 
@@ -73,6 +199,7 @@ public class LibraryEntityImage: RoundedImage {
   private var accountNotificationHandler: AccountNotificationHandler?
   private var currentImagePath: String?
   private var currentCacheKey: String?
+  private var currentRequestedPixelSize: Int?
   private var imageLoadTask: Task<(), Never>?
 
   required public init?(coder: NSCoder) {
@@ -132,11 +259,21 @@ public class LibraryEntityImage: RoundedImage {
     entity = nil
     currentImagePath = nil
     currentCacheKey = nil
+    currentRequestedPixelSize = nil
   }
 
   public func display(artworkType: ArtworkType) {
     backupArtworkType = artworkType
     entity = nil
+    refresh()
+  }
+
+  override public func layoutSubviews() {
+    super.layoutSubviews()
+    guard currentImagePath != nil,
+          let pixelSize = targetThumbnailPixelSize(),
+          pixelSize != currentRequestedPixelSize
+    else { return }
     refresh()
   }
 
@@ -168,16 +305,14 @@ public class LibraryEntityImage: RoundedImage {
     imageLoadTask = nil
   }
 
-  private func targetThumbnailPixelSize() -> Int {
+  private func targetThumbnailPixelSize() -> Int? {
     let scale = traitCollection.displayScale > 0
       ? traitCollection.displayScale
       : (window?.windowScene?.screen.scale ?? 2.0)
     let renderedMaxDimension = max(bounds.width, bounds.height) * scale
-    let requestedPixelSize = renderedMaxDimension > 0
-      ? renderedMaxDimension
-      : Self.defaultThumbnailPixelSize
+    guard renderedMaxDimension > 0 else { return nil }
     let bucketSize = Self.thumbnailPixelSizeBucket
-    let roundedPixelSize = ceil(requestedPixelSize / bucketSize) * bucketSize
+    let roundedPixelSize = ceil(renderedMaxDimension / bucketSize) * bucketSize
     return max(Int(Self.minimumThumbnailPixelSize), Int(roundedPixelSize))
   }
 
@@ -186,16 +321,22 @@ public class LibraryEntityImage: RoundedImage {
     let imagePathToDisplay = entityImagePathToDisplay
     currentImagePath = imagePathToDisplay
     currentCacheKey = nil
+    currentRequestedPixelSize = nil
 
     guard let imagePathToDisplay else {
       image = placeholderImage
       return
     }
 
-    let pixelSize = targetThumbnailPixelSize()
+    guard let pixelSize = targetThumbnailPixelSize() else {
+      image = placeholderImage
+      return
+    }
+
     let cacheKey = Self.cacheKey(imagePath: imagePathToDisplay, pixelSize: pixelSize)
+    currentRequestedPixelSize = pixelSize
     currentCacheKey = cacheKey
-    if let cachedImg = Self.cache.object(forKey: cacheKey as NSString) {
+    if let cachedImg = Self.imageCache.image(forKey: cacheKey) {
       image = cachedImg
       return
     }
@@ -221,16 +362,37 @@ public class LibraryEntityImage: RoundedImage {
     "\(imagePath)|\(pixelSize)"
   }
 
-  private static func cachedImage(forPath imagePath: String) -> UIImage? {
-    guard let keys = cacheKeysByPath[imagePath] else { return nil }
-    for pixelSize in keys.keys.sorted(by: >) {
-      guard let cacheKey = keys[pixelSize] else { continue }
-      if let cachedImg = cache.object(forKey: cacheKey as NSString) {
-        return cachedImg
-      }
+  private static func cachedImage(
+    forPath imagePath: String,
+    minimumPixelSize: Int? = nil
+  )
+    -> UIImage? {
+    imageCache.image(forPath: imagePath, minimumPixelSize: minimumPixelSize)
+  }
+
+  private static func loadImmediateImage(forPath imagePath: String) -> UIImage? {
+    guard FileManager.default.fileExists(atPath: imagePath) else { return nil }
+    let fileURL = URL(fileURLWithPath: imagePath)
+    let loadedImage: UIImage?
+    if let thumbnailImage = downsampledImage(
+      url: fileURL,
+      pixelSize: immediateThumbnailPixelSize
+    ) {
+      loadedImage = thumbnailImage
+    } else if let fullImage = UIImage(contentsOfFile: imagePath) {
+      loadedImage = fullImage
+    } else {
+      loadedImage = nil
     }
-    cacheKeysByPath[imagePath] = nil
-    return nil
+    guard let loadedImage else { return nil }
+    let cacheKey = cacheKey(imagePath: imagePath, pixelSize: immediateThumbnailPixelSize)
+    storeCachedImage(
+      loadedImage,
+      cacheKey: cacheKey,
+      imagePath: imagePath,
+      pixelSize: immediateThumbnailPixelSize
+    )
+    return loadedImage
   }
 
   private static func sharedLoadTask(
@@ -303,23 +465,16 @@ public class LibraryEntityImage: RoundedImage {
     imagePath: String,
     pixelSize: Int
   ) {
-    let cost: Int
-    if let cgImage = image.cgImage {
-      cost = cgImage.bytesPerRow * cgImage.height
-    } else {
-      let width = Int(image.size.width * image.scale)
-      let height = Int(image.size.height * image.scale)
-      cost = width * height * 4
-    }
-    cache.setObject(image, forKey: cacheKey as NSString, cost: cost)
-    cacheKeysByPath[imagePath, default: [:]][pixelSize] = cacheKey
+    imageCache.setImage(
+      image,
+      cacheKey: cacheKey,
+      imagePath: imagePath,
+      pixelSize: pixelSize
+    )
   }
 
   private static func removeCachedImages(forPath imagePath: String) {
-    guard let keys = cacheKeysByPath.removeValue(forKey: imagePath) else { return }
-    for cacheKey in keys.values {
-      cache.removeObject(forKey: cacheKey as NSString)
-    }
+    imageCache.removeImages(forPath: imagePath)
   }
 
   @objc
