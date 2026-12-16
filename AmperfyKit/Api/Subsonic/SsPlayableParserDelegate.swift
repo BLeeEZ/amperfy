@@ -25,6 +25,12 @@ import os.log
 import UIKit
 
 class SsPlayableParserDelegate: SsXmlLibWithArtworkParser {
+  let iso8601DateFormatter: ISO8601DateFormatter = {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return formatter
+  }()
+
   var playableBuffer: AbstractPlayable?
   private var isCached = true
   var isCollectionCached: Bool {
@@ -89,9 +95,7 @@ class SsPlayableParserDelegate: SsXmlLibWithArtworkParser {
       playableBuffer?.rating = Int(attributeDict["userRating"] ?? "0") ?? 0
       if let starredDate = attributeDict["starred"] {
         playableBuffer?.isFavorite = true
-        let dateFormatter = ISO8601DateFormatter()
-        dateFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = dateFormatter.date(from: starredDate) {
+        if let date = iso8601DateFormatter.date(from: starredDate) {
           playableBuffer?.starredDate = date
         } else {
           playableBuffer?.starredDate = nil
