@@ -22,18 +22,22 @@ import XCTest
 class SettingsTest: XCTestCase {
   private let userKey = PersistentStorage.UserDefaultsKey.SettingsUser.rawValue
   private let appKey = PersistentStorage.UserDefaultsKey.SettingsApp.rawValue
+  private let accountKey = PersistentStorage.UserDefaultsKey.SettingsAccount.rawValue
   private var savedUserData: Data?
   private var savedAppData: Data?
+  private var savedAccountData: Data?
 
   override func setUp() {
     super.setUp()
     savedUserData = UserDefaults.standard.data(forKey: userKey)
     savedAppData = UserDefaults.standard.data(forKey: appKey)
+    savedAccountData = UserDefaults.standard.data(forKey: accountKey)
   }
 
   override func tearDown() {
     UserDefaults.standard.set(savedUserData, forKey: userKey)
     UserDefaults.standard.set(savedAppData, forKey: appKey)
+    UserDefaults.standard.set(savedAccountData, forKey: accountKey)
     super.tearDown()
   }
 
@@ -92,5 +96,40 @@ class SettingsTest: XCTestCase {
     let reread = AmperfySettings().app
     XCTAssertTrue(reread.isLibrarySynced)
     XCTAssertEqual(reread.librarySyncVersion, AppSettings().librarySyncVersion)
+  }
+
+  func testCopiesObserveMutationsAndFreshInstanceLoadsPersistedValues() throws {
+    var settings = AmperfySettings()
+    let copy = settings
+    settings.user = changedUserSettings()
+    assertChangedValuesKept(copy.user)
+    XCTAssertFalse(copy.user.isLyricsSmoothScrolling)
+
+    var mutableCopy = copy
+    var user = mutableCopy.user
+    user.isOfflineMode = true
+    mutableCopy.user = user
+    XCTAssertTrue(settings.user.isOfflineMode)
+    XCTAssertTrue(copy.user.isOfflineMode)
+
+    var app = AppSettings()
+    app.isLibrarySynced = true
+    settings.app = app
+    XCTAssertTrue(copy.app.isLibrarySynced)
+    var appCopy = copy
+    appCopy.app.isLibrarySynced = false
+    XCTAssertFalse(settings.app.isLibrarySynced)
+
+    let accountInfo = try XCTUnwrap(AccountInfo.create(basedOnIdent: "server-user"))
+    var accounts = AccountSettings()
+    accounts.switchActiveAccount(accountInfo)
+    settings.accounts = accounts
+    XCTAssertEqual(copy.accounts.active?.ident, accountInfo.ident)
+
+    let fresh = AmperfySettings()
+    assertChangedValuesKept(fresh.user)
+    XCTAssertTrue(fresh.user.isOfflineMode)
+    XCTAssertFalse(fresh.app.isLibrarySynced)
+    XCTAssertEqual(fresh.accounts.active?.ident, accountInfo.ident)
   }
 }
