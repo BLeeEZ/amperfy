@@ -349,6 +349,74 @@ class DownloadTest: XCTestCase {
     XCTAssertTrue(state.logMessages.isEmpty)
     assertCachedAndRemove(state)
   }
+
+  func testDuplicateDownloadRequestsAreCoalescedWhileInFlight() async throws {
+    let song = createUncachedSong(id: UUID().uuidString, account: account)
+    library.saveContext()
+    let asyncStorage = AsyncCoreDataAccessWrapper(persistentContainer: cdHelper.persistentContainer)
+    let storage = PersistentStorage(
+      coreDataManager: MOCK_CoreDataManager(persistentContainer: cdHelper.persistentContainer)
+    )
+    let delegate = PlayableDownloadDelegate(
+      backendApi: MOCK_BackendApi(),
+      artworkExtractor: EmbeddedArtworkExtractor(),
+      networkMonitor: MOCK_NetworkMonitor()
+    )
+    let requestManager = DownloadRequestManager(
+      accountObjectId: account.managedObject.objectID,
+      storage: asyncStorage,
+      getDownloadDelegateCB: { delegate }
+    )
+    let downloadManager = DownloadManager(
+      name: "TestDownloader",
+      storage: asyncStorage,
+      requestManager: requestManager,
+      getDownloadDelegateCB: { delegate },
+      eventLogger: EventLogger(storage: storage),
+      settings: storage.settings,
+      networkMonitor: MOCK_NetworkMonitor(),
+      notificationHandler: EventNotificationHandler(),
+      urlCleanser: MOCK_BackendApi(),
+      limitCacheSize: false,
+      isFailWithPopupError: false
+    )
+    let configuration = URLSessionConfiguration.ephemeral
+    let urlSession = URLSession(
+      configuration: configuration,
+      delegate: downloadManager,
+      delegateQueue: nil
+    )
+    defer { urlSession.invalidateAndCancel() }
+    let counter = MOCK_ValidationCounter()
+    downloadManager.initialize(
+      urlSession: urlSession,
+      isCheckForCachedNeeded: true,
+      validationCB: { _ in
+        await counter.increment()
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        return []
+      }
+    )
+    try await waitUntil { await downloadManager.urlSession != nil }
+
+    downloadManager.download(object: song)
+    downloadManager.download(object: song)
+
+    try await waitUntil { await counter.value == 1 }
+    try await Task.sleep(nanoseconds: 250_000_000)
+    let validationCount = await counter.value
+    XCTAssertEqual(validationCount, 1)
+  }
+}
+
+// MARK: - MOCK_ValidationCounter
+
+private actor MOCK_ValidationCounter {
+  private(set) var value = 0
+
+  func increment() {
+    value += 1
+  }
 }
 
 // MARK: - SessionDownloadState

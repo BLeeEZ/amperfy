@@ -103,6 +103,8 @@ actor DownloadManager: NSObject, DownloadManageable {
   private var preDownloadIsValidCheck: PreDownloadIsValidCB?
   @MainActor
   private var isCheckForCachedNeeded: Bool = true
+  @MainActor
+  private var inFlightDownloadInfos = Set<DownloadElementInfo>()
   private var isCacheSizeLimited: Bool
   @MainActor
   private var _urlSessionIdentifier: String?
@@ -204,23 +206,52 @@ actor DownloadManager: NSObject, DownloadManageable {
   }
 
   @MainActor
+  private func trackInFlightDownload(_ downloadInfo: DownloadElementInfo) -> Bool {
+    inFlightDownloadInfos.insert(downloadInfo).inserted
+  }
+
+  @MainActor
+  private func untrackInFlightDownload(_ downloadInfo: DownloadElementInfo) {
+    inFlightDownloadInfos.remove(downloadInfo)
+  }
+
+  @MainActor
+  private func untrackInFlightDownloads(_ downloadInfos: [DownloadElementInfo]) {
+    inFlightDownloadInfos.subtract(downloadInfos)
+  }
+
+  @MainActor
+  private func untrackAllInFlightDownloads() {
+    inFlightDownloadInfos.removeAll()
+  }
+
+  @MainActor
   func download(object: Downloadable) {
     guard !isCheckForCachedNeeded || !object.isCached,
-          let downloadInfo = object.threadSafeInfo
+          let downloadInfo = object.threadSafeInfo,
+          trackInFlightDownload(downloadInfo)
     else { return }
 
     Task.detached {
       let isStorageExceeded = await self.storageExceedsCacheLimit()
-      guard await !self.isCacheSizeLimited || !isStorageExceeded
-      else { return }
+      guard await !self.isCacheSizeLimited || !isStorageExceeded else {
+        await self.untrackInFlightDownload(downloadInfo)
+        return
+      }
 
       var validDls = [downloadInfo]
       if let isValidCheck = await self.preDownloadIsValidCheck {
         validDls = await isValidCheck(validDls)
-        guard !validDls.isEmpty else { return }
+        guard !validDls.isEmpty else {
+          await self.untrackInFlightDownload(downloadInfo)
+          return
+        }
       }
 
-      guard let request = await self.requestManager.add(downloadInfo: downloadInfo) else { return }
+      guard let request = await self.requestManager.add(downloadInfo: downloadInfo) else {
+        await self.untrackInFlightDownload(downloadInfo)
+        return
+      }
       guard await self.isAllowedToTriggerDownload else { return }
       await self.addDownloadTaskOperation(downloadRequest: request)
     }
@@ -228,22 +259,42 @@ actor DownloadManager: NSObject, DownloadManageable {
 
   @MainActor
   func download(objects: [Downloadable]) {
-    let downloadObjects = objects.filter { !isCheckForCachedNeeded || !$0.isCached }
-      .compactMap { $0.threadSafeInfo }
+    var seenInfos = Set<DownloadElementInfo>()
+    var downloadObjects = [DownloadElementInfo]()
+    for object in objects {
+      guard !isCheckForCachedNeeded || !object.isCached,
+            let downloadInfo = object.threadSafeInfo,
+            !inFlightDownloadInfos.contains(downloadInfo),
+            seenInfos.insert(downloadInfo).inserted
+      else { continue }
+      downloadObjects.append(downloadInfo)
+    }
     guard !downloadObjects.isEmpty else { return }
+    inFlightDownloadInfos.formUnion(downloadObjects)
 
     Task.detached {
       let isStorageExceeded = await self.storageExceedsCacheLimit()
-      guard await !self.isCacheSizeLimited || !isStorageExceeded
-      else { return }
+      guard await !self.isCacheSizeLimited || !isStorageExceeded else {
+        await self.untrackInFlightDownloads(downloadObjects)
+        return
+      }
 
       var validDls = downloadObjects
       if let isValidCheck = await self.preDownloadIsValidCheck {
         validDls = await isValidCheck(validDls)
       }
 
-      guard !validDls.isEmpty else { return }
+      guard !validDls.isEmpty else {
+        await self.untrackInFlightDownloads(downloadObjects)
+        return
+      }
       let requests = await self.requestManager.add(downloadInfos: validDls)
+      let requestedInfos = Set(requests.map(\.info))
+      let notRequestedInfos = downloadObjects.filter { !requestedInfos.contains($0) }
+      if !notRequestedInfos.isEmpty {
+        await self.untrackInFlightDownloads(notRequestedInfos)
+      }
+      guard !requests.isEmpty else { return }
       guard await self.isAllowedToTriggerDownload else { return }
       for request in requests {
         await self.addDownloadTaskOperation(downloadRequest: request)
@@ -298,6 +349,7 @@ actor DownloadManager: NSObject, DownloadManageable {
     taskQueue.cancelAllOperations()
     taskOperations.removeAll()
     await requestManager.cancelDownloads()
+    await untrackAllInFlightDownloads()
     guard let urlSessionTasks = await urlSession?.allTasks else { return }
     for task in urlSessionTasks {
       task.cancel()
@@ -313,6 +365,7 @@ actor DownloadManager: NSObject, DownloadManageable {
   private func _suspendDownloads() async {
     os_log("Suspend active downloads", log: self.log, type: .info)
     tasks.removeAll()
+    let activeDownloadInfos = taskOperations.keys.map(\.info)
     let objectIDs = taskOperations.compactMap { $0.key.objectID }
     try? await storage.perform { asyncCompanion in
       for objectID in objectIDs {
@@ -327,6 +380,7 @@ actor DownloadManager: NSObject, DownloadManageable {
 
     taskOperations.removeAll()
     taskQueue.cancelAllOperations()
+    await untrackInFlightDownloads(activeDownloadInfos)
     guard let urlSessionTasks = await urlSession?.allTasks else { return }
     for task in urlSessionTasks {
       task.cancel()
@@ -353,7 +407,7 @@ actor DownloadManager: NSObject, DownloadManageable {
     let failedRequests = await requestManager.getAndResetFailedDownloads()
     guard isAllowedToTriggerDownload else { return }
     for failedRequest in failedRequests {
-      addDownloadTaskOperation(downloadRequest: failedRequest)
+      await addDownloadTaskOperation(downloadRequest: failedRequest)
     }
   }
 
@@ -368,14 +422,17 @@ actor DownloadManager: NSObject, DownloadManageable {
     let downloadRequests = await requestManager
       .getRequestedDownloads(excluding: activeObjectIDs)
     for downloadRequest in downloadRequests {
-      addDownloadTaskOperation(downloadRequest: downloadRequest)
+      await addDownloadTaskOperation(downloadRequest: downloadRequest)
     }
   }
 
-  private func addDownloadTaskOperation(downloadRequest: DownloadRequest) {
+  private func addDownloadTaskOperation(downloadRequest: DownloadRequest) async {
     let existingOperation = taskOperations[downloadRequest]
     // the operation must be unique
-    guard existingOperation == nil else { return }
+    guard existingOperation == nil else {
+      await untrackInFlightDownload(downloadRequest.info)
+      return
+    }
     let asyncOperation = DownloadOperation {
       await self.manageDownload(downloadRequest: downloadRequest)
     }
@@ -495,6 +552,7 @@ actor DownloadManager: NSObject, DownloadManageable {
     if let task { tasks.removeValue(forKey: task) }
     taskOperations[downloadRequest]?.complete()
     taskOperations.removeValue(forKey: downloadRequest)
+    await untrackInFlightDownload(downloadRequest.info)
   }
 
   func finishDownload(
@@ -572,6 +630,7 @@ actor DownloadManager: NSObject, DownloadManageable {
     tasks.removeValue(forKey: task)
     taskOperations[downloadRequest]?.complete()
     taskOperations.removeValue(forKey: downloadRequest)
+    await untrackInFlightDownload(downloadRequest.info)
   }
 
   private var isAllowedToTriggerDownload: Bool {
