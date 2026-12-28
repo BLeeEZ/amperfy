@@ -38,7 +38,11 @@ class EntityPreviewActionBuilder {
   private var appDelegate: AppDelegate
 
   private var entityPlayables: [AbstractPlayable] {
-    let playables = entityContainer.playables
+    filterAvailable(playables: entityContainer.playables)
+  }
+
+  private func filterAvailable(playables: [AbstractPlayable]) -> [AbstractPlayable] {
+    let playables = playables
       .filterCached(dependigOn: appDelegate.storage.settings.user.isOfflineMode)
     switch entityContainer.playContextType {
     case .music:
@@ -104,6 +108,13 @@ class EntityPreviewActionBuilder {
     }
     if isShuffle {
       playActions.append(createPlayShuffledAction())
+      if let artist = entityContainer as? Artist {
+        let playables = filterAvailable(playables: artist.playablesShuffledByAlbum)
+        // only worth offering when at least two albums have playable songs
+        if Set(playables.compactMap { $0.asSong?.album?.id }).count > 1 {
+          playActions.append(createPlayAlbumsShuffledAction(artist: artist, playables: playables))
+        }
+      }
     }
     if isInstantMix {
       playActions.append(createInstantMixAction())
@@ -412,6 +423,24 @@ class EntityPreviewActionBuilder {
           playables: self.entityPlayables
         ))
       }
+    }
+  }
+
+  /// Plays the artist's albums in random order, songs within an album stay in track order
+  private func createPlayAlbumsShuffledAction(
+    artist: Artist,
+    playables: [AbstractPlayable]
+  )
+    -> UIAction {
+    UIAction(
+      title: "Shuffle Albums",
+      image: LibraryElementDetailTableHeaderView.shuffleAlbumsImage
+    ) { action in
+      // the context is already shuffled: play in order to keep the albums together
+      self.appDelegate.player.play(context: PlayContext(
+        containable: artist,
+        playables: playables
+      ))
     }
   }
 

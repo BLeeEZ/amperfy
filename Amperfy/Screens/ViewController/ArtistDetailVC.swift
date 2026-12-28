@@ -42,6 +42,12 @@ class ArtistDetailVC: MultiSourceTableViewController {
     fatalError("init(coder:) has not been implemented")
   }
 
+  /// Song that can be played right now: available, and cached when in offline mode
+  private func isPlayable(_ playable: AbstractPlayable) -> Bool {
+    (playable.asSong?.isAvailableToUser() ?? false) &&
+      (!appDelegate.storage.settings.user.isOfflineMode || playable.isCached)
+  }
+
   override func viewDidLoad() {
     super.viewDidLoad()
     appDelegate.userStatistics.visited(.artistDetail)
@@ -82,7 +88,17 @@ class ArtistDetailVC: MultiSourceTableViewController {
         return PlayContext(containable: self.artist, playables: sortedSongs)
       },
       player: appDelegate.player,
-      isInfoAlwaysHidden: true
+      isInfoAlwaysHidden: true,
+      // only worth offering when at least two albums have playable songs; stops at the second
+      isShuffleAlbumsAvailableCb: {
+        self.artist.albums.lazy.filter { $0.songs.contains(where: self.isPlayable) }
+          .prefix(2).count == 2
+      },
+      shuffleAlbumsCb: { () in
+        let playables = self.artist.playablesShuffledByAlbum.filter(self.isPlayable)
+        guard !playables.isEmpty else { return nil }
+        return PlayContext(containable: self.artist, playables: playables)
+      }
     )
     let detailHeaderConfig = DetailHeaderConfiguration(
       entityContainer: artist,
