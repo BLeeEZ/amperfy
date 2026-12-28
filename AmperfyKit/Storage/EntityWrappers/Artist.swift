@@ -100,6 +100,11 @@ public class Artist: AbstractLibraryEntity {
     return returnAlbums
   }
 
+  /// Albums in random order, songs within each album keep their track order
+  public var playablesShuffledByAlbum: [AbstractPlayable] {
+    albums.shuffled().flatMap { $0.playables }
+  }
+
   public var genre: Genre? {
     get {
       guard let genreMO = managedObject.genre else { return nil }

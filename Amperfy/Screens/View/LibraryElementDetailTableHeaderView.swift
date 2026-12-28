@@ -36,6 +36,10 @@ struct PlayShuffleInfoConfiguration {
   var isShuffleOnContextNeccessary: Bool = true
   var shuffleContextCb: GetPlayContextCallback?
   var isEmbeddedInOtherView: Bool = false
+  /// When it returns true, tapping Shuffle asks whether to shuffle songs or albums
+  var isShuffleAlbumsAvailableCb: (() -> Bool)?
+  /// The context is already shuffled by album and is played in order
+  var shuffleAlbumsCb: GetPlayContextCallback?
 }
 
 // MARK: - LibraryElementDetailTableHeaderView
@@ -119,6 +123,8 @@ class LibraryElementDetailTableHeaderView: UIView {
     infoContainerView.isHidden = config
       .isInfoAlwaysHidden || (traitCollection.horizontalSizeClass == .compact)
     infoLabel.text = config.infoCB?() ?? ""
+    // the albums can change after a sync
+    setupShuffleChoiceMenu()
   }
 
   @IBAction
@@ -132,6 +138,67 @@ class LibraryElementDetailTableHeaderView: UIView {
     Haptics.success.vibrate(isHapticsEnabled: appDelegate.storage.settings.user.isHapticsEnabled)
     shuffle()
   }
+
+  /// Shuffle button: let the user pick between shuffling songs and shuffling albums
+  private func setupShuffleChoiceMenu() {
+    guard config?.isShuffleAlbumsAvailableCb?() == true else {
+      playShuffledButton.menu = nil
+      playShuffledButton.showsMenuAsPrimaryAction = false
+      return
+    }
+    let shuffleSongs = UIAction(
+      title: "Shuffle Songs",
+      subtitle: "Mix all songs",
+      image: .shuffle
+    ) { [weak self] _ in
+      self?.addAllShuffledButtonPressed(self as Any)
+    }
+    let shuffleAlbums = UIAction(
+      title: "Shuffle Albums",
+      subtitle: "Keep each album in track order",
+      image: Self.shuffleAlbumsImage
+    ) { [weak self] _ in
+      guard let self, let config = config,
+            let playContext = config.shuffleAlbumsCb?() else { return }
+      Haptics.success.vibrate(isHapticsEnabled: appDelegate.storage.settings.user.isHapticsEnabled)
+      // the context is already shuffled by album: play in order to keep the albums together
+      config.player.play(context: playContext)
+    }
+    playShuffledButton.menu = UIMenu(children: [shuffleSongs, shuffleAlbums])
+    playShuffledButton.showsMenuAsPrimaryAction = true
+  }
+
+  /// One symbol: shuffle with a small album stack badge on its lower right corner
+  static let shuffleAlbumsImage: UIImage? = {
+    guard let shuffle = UIImage(
+      systemName: "shuffle",
+      withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)
+    )?.withTintColor(.black),
+      let album = UIImage(
+        systemName: "square.stack.fill",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+      )?.withTintColor(.black) else { return nil }
+    // the badge sticks out a bit to the right and bottom of the shuffle symbol
+    let size = CGSize(
+      width: shuffle.size.width + album.size.width * 0.35,
+      height: shuffle.size.height + album.size.height * 0.3
+    )
+    let albumRect = CGRect(
+      x: size.width - album.size.width,
+      y: size.height - album.size.height,
+      width: album.size.width,
+      height: album.size.height
+    )
+    let image = UIGraphicsImageRenderer(size: size).image { context in
+      shuffle.draw(at: .zero)
+      // knock out the shuffle arrows behind the badge so both glyphs stay readable
+      context.cgContext.setBlendMode(.clear)
+      UIBezierPath(roundedRect: albumRect.insetBy(dx: -1.5, dy: -1.5), cornerRadius: 3).fill()
+      context.cgContext.setBlendMode(.normal)
+      album.draw(in: albumRect)
+    }
+    return image.withRenderingMode(.alwaysTemplate)
+  }()
 
   private func play(isShuffled: Bool) {
     guard let playContext = config?.playContextCb?(), let player = config?.player else { return }
@@ -162,6 +229,7 @@ class LibraryElementDetailTableHeaderView: UIView {
     )
     playShuffledButton.layer.cornerRadius = 10.0
     playShuffledButton.isHidden = configuration.isShuffleHidden
+    setupShuffleChoiceMenu()
     activate()
     registerForTraitChanges(
       [UITraitUserInterfaceStyle.self, UITraitHorizontalSizeClass.self],

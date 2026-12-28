@@ -104,6 +104,42 @@ class ArtistTest: XCTestCase {
     XCTAssertEqual(artist2Items.albumCount, 2)
   }
 
+  func testPlayablesShuffledByAlbum() {
+    let albumCount = 4
+    let songsPerAlbum = 5
+    for albumIndex in 0 ..< albumCount {
+      let album = library.createAlbum(account: account)
+      album.id = "shuffleAlbum\(albumIndex)"
+      album.artist = testArtist
+      // insert in reverse to ensure that the result is sorted by track
+      for track in (1 ... songsPerAlbum).reversed() {
+        let song = library.createSong(account: account)
+        song.id = "shuffleSong\(albumIndex)-\(track)"
+        song.track = track
+        song.artist = testArtist
+        song.album = album
+      }
+    }
+
+    let playables = testArtist.playablesShuffledByAlbum
+    XCTAssertEqual(playables.count, albumCount * songsPerAlbum)
+    guard playables.count == albumCount * songsPerAlbum else { return }
+
+    var albumIds = Set<String>()
+    for start in stride(from: 0, to: playables.count, by: songsPerAlbum) {
+      let chunk = playables[start ..< start + songsPerAlbum]
+      let chunkAlbumIds = Set(chunk.compactMap { $0.asSong?.album?.id })
+      XCTAssertEqual(chunkAlbumIds.count, 1)
+      XCTAssertEqual(chunk.map { $0.track }, Array(1 ... songsPerAlbum))
+      albumIds.formUnion(chunkAlbumIds)
+    }
+    XCTAssertEqual(albumIds.count, albumCount)
+  }
+
+  func testPlayablesShuffledByAlbumWithoutAlbums() {
+    XCTAssertTrue(testArtist.playablesShuffledByAlbum.isEmpty)
+  }
+
   func testArtworkAndImage() {
     let testData = UIImage.getGeneratedArtwork(theme: .blue, artworkType: .artist).pngData()!
     let relFilePath = URL(string: "testArtwork")!
