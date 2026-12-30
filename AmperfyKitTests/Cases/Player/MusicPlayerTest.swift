@@ -167,6 +167,11 @@ class MOCK_AlertDisplayable: AlertDisplayable {
 // MARK: - MOCK_LibrarySyncer
 
 final class MOCK_LibrarySyncer: LibrarySyncer {
+  @MainActor
+  var expectationScrobble: XCTestExpectation?
+  @MainActor
+  var scrobbledStartDates = [Date]()
+
   func syncInitial(statusNotifyier: SyncCallbacks?) async throws {}
   func sync(genre: Genre) async throws {}
   func sync(artist: Artist) async throws {}
@@ -200,7 +205,12 @@ final class MOCK_LibrarySyncer: LibrarySyncer {
   func requestRandomSongs(playlist: Playlist, count: Int) async throws {}
   func requestSimilarSongs(song: Song, count: Int) async throws -> [Song] { [] }
   func requestPodcastEpisodeDelete(podcastEpisode: PodcastEpisode) async throws {}
-  func syncNowPlaying(song: Song, songPosition: NowPlayingSongPosition) async throws {}
+  func syncNowPlaying(song: Song, songPosition: NowPlayingSongPosition) async throws {
+    guard case let .end(startDate) = songPosition else { return }
+    scrobbledStartDates.append(startDate)
+    expectationScrobble?.fulfill()
+  }
+
   func scrobble(song: Song, date: Date?) async throws {}
   func setRating(song: Song, rating: Int) async throws {}
   func setRating(album: Album, rating: Int) async throws {}
@@ -3197,5 +3207,111 @@ class MusicPlayerTest: XCTestCase {
     XCTAssertFalse(backendPlayer.isErrorOccurred)
     XCTAssertTrue(testPlayer.isPlaying)
     XCTAssertTrue(mockAudioStreamingPlayer.isPlaying)
+  }
+
+  // MARK: - Scrobble
+
+  private func createScrobbleSyncer(librarySyncer: MOCK_LibrarySyncer) -> ScrobbleSyncer {
+    let scrobbleSyncer = ScrobbleSyncer(
+      player: testPlayer,
+      networkMonitor: networkMonitor,
+      account: account,
+      storage: storage,
+      librarySyncer: librarySyncer,
+      eventLogger: eventLogger
+    )
+    testPlayer.addNotifier(notifier: scrobbleSyncer)
+    // counts as listened after half a second
+    songCached.remoteDuration = 1
+    return scrobbleSyncer
+  }
+
+  func testScrobble_SendsStartOfPlayback() async throws {
+    preserveStoredUserSettings()
+    storage.settings.user.isOfflineMode = false
+    let librarySyncer = MOCK_LibrarySyncer()
+    let scrobbleSyncer = createScrobbleSyncer(librarySyncer: librarySyncer)
+    librarySyncer.expectationScrobble = expectation(description: "song is scrobbled")
+
+    let beforeStart = Date()
+    await playCachedAndWaitForPlayerStart(songCached)
+    try await Task.sleep(for: .milliseconds(100))
+    let afterStart = Date()
+    testPlayer.pause()
+    try await Task.sleep(for: .milliseconds(300))
+    testPlayer.play()
+    try await Task.sleep(for: .milliseconds(800))
+    testPlayer.stop()
+    await fulfillment(of: [librarySyncer.expectationScrobble!], timeout: 2.0)
+
+    let startDate = try XCTUnwrap(librarySyncer.scrobbledStartDates.first)
+    XCTAssertGreaterThanOrEqual(startDate, beforeStart)
+    XCTAssertLessThanOrEqual(startDate, afterStart)
+    XCTAssertEqual(library.getScrobbleEntries(for: account).map(\.date), [startDate])
+    withExtendedLifetime(scrobbleSyncer) {}
+  }
+
+  func testScrobble_Offline_CachesStartOfPlayback() async throws {
+    preserveStoredUserSettings()
+    storage.settings.user.isOfflineMode = true
+    let librarySyncer = MOCK_LibrarySyncer()
+    let scrobbleSyncer = createScrobbleSyncer(librarySyncer: librarySyncer)
+
+    let beforeStart = Date()
+    await playCachedAndWaitForPlayerStart(songCached)
+    try await Task.sleep(for: .milliseconds(100))
+    let afterStart = Date()
+    try await Task.sleep(for: .milliseconds(700))
+    testPlayer.stop()
+    try await Task.sleep(for: .milliseconds(200))
+
+    XCTAssertTrue(librarySyncer.scrobbledStartDates.isEmpty)
+    let entry = try XCTUnwrap(library.getFirstUploadableScrobbleEntry(for: account))
+    let startDate = try XCTUnwrap(entry.date)
+    XCTAssertGreaterThanOrEqual(startDate, beforeStart)
+    XCTAssertLessThanOrEqual(startDate, afterStart)
+    withExtendedLifetime(scrobbleSyncer) {}
+  }
+
+  func testScrobble_SongPreparedPaused_SendsWhenPlayWasPressed() async throws {
+    preserveStoredUserSettings()
+    storage.settings.user.isOfflineMode = false
+    storage.settings.user.isPlaybackStartOnlyOnPlay = true
+    let librarySyncer = MOCK_LibrarySyncer()
+    let scrobbleSyncer = createScrobbleSyncer(librarySyncer: librarySyncer)
+    librarySyncer.expectationScrobble = expectation(description: "song is scrobbled")
+
+    await playCachedAndWaitForPlayerStart(songCached)
+    XCTAssertFalse(testPlayer.isPlaying)
+    try await Task.sleep(for: .milliseconds(300))
+    let beforePlay = Date()
+    testPlayer.play()
+    let afterPlay = Date()
+    try await Task.sleep(for: .milliseconds(800))
+    testPlayer.stop()
+    await fulfillment(of: [librarySyncer.expectationScrobble!], timeout: 2.0)
+
+    let startDate = try XCTUnwrap(librarySyncer.scrobbledStartDates.first)
+    XCTAssertGreaterThanOrEqual(startDate, beforePlay)
+    XCTAssertLessThanOrEqual(startDate, afterPlay)
+    withExtendedLifetime(scrobbleSyncer) {}
+  }
+
+  func testScrobble_SongPreparedPausedAndNeverPlayed_IsNotScrobbled() async throws {
+    preserveStoredUserSettings()
+    storage.settings.user.isOfflineMode = false
+    storage.settings.user.isPlaybackStartOnlyOnPlay = true
+    let librarySyncer = MOCK_LibrarySyncer()
+    let scrobbleSyncer = createScrobbleSyncer(librarySyncer: librarySyncer)
+
+    await playCachedAndWaitForPlayerStart(songCached)
+    XCTAssertFalse(testPlayer.isPlaying)
+    try await Task.sleep(for: .milliseconds(800))
+    testPlayer.stop()
+    try await Task.sleep(for: .milliseconds(200))
+
+    XCTAssertTrue(librarySyncer.scrobbledStartDates.isEmpty)
+    XCTAssertTrue(library.getScrobbleEntries(for: account).isEmpty)
+    withExtendedLifetime(scrobbleSyncer) {}
   }
 }

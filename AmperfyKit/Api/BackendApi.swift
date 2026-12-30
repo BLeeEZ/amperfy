@@ -74,7 +74,8 @@ final public class ThreadPerformanceObserver: ThreadPerformanceMonitor, Sendable
 
 public enum NowPlayingSongPosition {
   case start
-  case end
+  /// `startDate` is the time at which the playback of the song started
+  case end(startDate: Date)
 }
 
 // MARK: - APIDataResponse

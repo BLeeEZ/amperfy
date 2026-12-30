@@ -1227,8 +1227,8 @@ class SubsonicLibrarySyncer: CommonLibrarySyncer, LibrarySyncer {
     switch songPosition {
     case .start:
       return try await scrobble(song: song, submission: false)
-    case .end:
-      return try await scrobble(song: song, submission: true)
+    case let .end(startDate):
+      return try await scrobble(song: song, submission: true, date: startDate)
     }
   }
 

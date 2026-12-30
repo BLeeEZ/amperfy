@@ -48,6 +48,7 @@ public class ScrobbleSyncer {
   private var currentSongThreshold: TimeInterval = 0
 
   private var songToBeScrobbled: Song?
+  private var songStartDate: Date?
   private var songHasBeenListendEnough = false
 
   init(
@@ -109,15 +110,18 @@ public class ScrobbleSyncer {
       if storage.settings.user.isOnlineMode, networkMonitor.isConnectedToNetwork {
         nowPlayingToServerAsync(playedSong: playedSong, songPosition: .start)
       }
-    case .end:
+    case let .end(startDate):
       if storage.settings.user.isOnlineMode, networkMonitor.isConnectedToNetwork {
-        nowPlayingToServerAsync(playedSong: playedSong, songPosition: .end) { song, success in
-          self.cacheScrobbleRequest(playedSong: song, isUploaded: success)
+        nowPlayingToServerAsync(
+          playedSong: playedSong,
+          songPosition: songPosition
+        ) { song, success in
+          self.cacheScrobbleRequest(playedSong: song, startDate: startDate, isUploaded: success)
           guard success else { return }
           self.start() // send cached request to server
         }
       } else {
-        cacheScrobbleRequest(playedSong: playedSong, isUploaded: false)
+        cacheScrobbleRequest(playedSong: playedSong, startDate: startDate, isUploaded: false)
       }
     }
   }
@@ -170,12 +174,12 @@ public class ScrobbleSyncer {
     )
   }
 
-  private func cacheScrobbleRequest(playedSong: Song, isUploaded: Bool) {
+  private func cacheScrobbleRequest(playedSong: Song, startDate: Date, isUploaded: Bool) {
     if !isUploaded {
       os_log("Scrobble cache: %s", log: self.log, type: .info, playedSong.displayString)
     }
     let scrobbleEntry = storage.main.library.createScrobbleEntry(account: account)
-    scrobbleEntry.date = Date()
+    scrobbleEntry.date = startDate
     scrobbleEntry.playable = playedSong
     scrobbleEntry.isUploaded = isUploaded
     storage.main.saveContext()
@@ -194,6 +198,8 @@ public class ScrobbleSyncer {
     // Reset tracking variables
     accumulatedPlayTime = 0
     playStartTimestamp = Date()
+    // A song can be prepared without being played yet
+    songStartDate = player.isPlaying ? playStartTimestamp : nil
 
     // Calculate threshold time (half of duration or maximum)
     let waitDuration = TimeInterval(curPlayingSong.duration) / 2
@@ -232,14 +238,16 @@ public class ScrobbleSyncer {
       scrobbleTimer?.invalidate()
       scrobbleTimer = nil
       songToBeScrobbled = nil
+      songStartDate = nil
       accumulatedPlayTime = 0
       playStartTimestamp = nil
       currentSongThreshold = 0
     }
 
     if let oldSong = songToBeScrobbled,
+       let songStartDate,
        songHasBeenListendEnough {
-      await scrobble(playedSong: oldSong, songPosition: .end)
+      await scrobble(playedSong: oldSong, songPosition: .end(startDate: songStartDate))
       clearingCurPlaying()
     } else if clearCurPlaying {
       clearingCurPlaying()
@@ -264,6 +272,7 @@ extension ScrobbleSyncer: MusicPlayable {
     if let songToBeScrobbled = songToBeScrobbled, songToBeScrobbled == curPlayingSong {
       // Record when we started playing again
       playStartTimestamp = Date()
+      songStartDate = songStartDate ?? playStartTimestamp
 
       // Only restart the timer if we haven't already hit the threshold
       if !songHasBeenListendEnough {
