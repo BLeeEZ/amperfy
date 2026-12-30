@@ -1306,8 +1306,8 @@ class AmpacheLibrarySyncer: CommonLibrarySyncer, LibrarySyncer {
     switch songPosition {
     case .start:
       break // Do nothing
-    case .end:
-      try await scrobble(song: song, date: nil)
+    case let .end(startDate):
+      try await scrobble(song: song, date: startDate)
     }
   }
 
